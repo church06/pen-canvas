@@ -1,6 +1,6 @@
 import { tr } from './i18n';
 import { getStroke } from 'perfect-freehand';
-import { CanvasDoc, FillStyle, Item, PolygonItem, Pt, ShapeItem, StrokeItem } from './types';
+import { CanvasDoc, FillStyle, FormulaItem, Item, PolygonItem, Pt, ShapeItem, StrokeItem } from './types';
 
 export interface BBox { x0: number; y0: number; x1: number; y1: number; }
 
@@ -73,6 +73,7 @@ export function shapePath(it: ShapeItem): { path: Path2D; head?: Path2D } {
 function polyline(it: Item): { pts: number[][]; closed: boolean } {
 	if (it.type === 'stroke') return { pts: it.points, closed: !!it.fill };
 	if (it.type === 'polygon') return { pts: it.points, closed: true };
+	if (it.type === 'formula') return { pts: [[it.x, it.y], [it.x + it.w, it.y], [it.x + it.w, it.y + it.h], [it.x, it.y + it.h]], closed: true };
 	if (it.type === 'rect') return { pts: [[it.x1, it.y1], [it.x2, it.y1], [it.x2, it.y2], [it.x1, it.y2]], closed: true };
 	if (it.type === 'ellipse') {
 		const cx = (it.x1 + it.x2) / 2, cy = (it.y1 + it.y2) / 2;
@@ -98,6 +99,8 @@ function getCache(it: Item): Cache {
 	} else if (it.type === 'polygon') {
 		c = { path: polygonPath(it.points), bbox, gbox };
 		for (const h of it.holes ?? []) c.path.addPath(polygonPath(h));
+	} else if (it.type === 'formula') {
+		c = { path: new Path2D(), bbox, gbox }; // drawn as a DOM element by the view, nothing on the canvas
 	} else {
 		const sp = shapePath(it);
 		c = { path: sp.path, head: sp.head, bbox, gbox };
@@ -279,6 +282,7 @@ export function drawFill(ctx: CanvasRenderingContext2D, it: Item): void {
 }
 
 export function drawLine(ctx: CanvasRenderingContext2D, it: Item): void {
+	if (it.type === 'formula') return;
 	const c = getCache(it);
 	if (it.type === 'stroke') { ctx.fillStyle = it.color; ctx.fill(c.path); return; }
 	if (it.size <= 0) return;
@@ -356,7 +360,7 @@ export function polygonArea(pts: number[][]): number {
 
 /** Interior (fillable) outline of a closed item, or null if it is not closed. */
 export function closedOutline(it: Item): number[][] | null {
-	if (it.type === 'line' || it.type === 'arrow' || isFillOnly(it)) return null;
+	if (it.type === 'line' || it.type === 'arrow' || it.type === 'formula' || isFillOnly(it)) return null;
 	const { pts } = polyline(it);
 	if (it.type !== 'stroke') return pts;
 	if (pts.length < 3) return null;
@@ -404,7 +408,14 @@ function inPoly(x: number, y: number, pts: number[][]): boolean {
 	return inside;
 }
 
+/** Distance from a point to a box (0 inside). */
+function distBox(x: number, y: number, b: BBox): number {
+	return Math.hypot(Math.max(b.x0 - x, 0, x - b.x1), Math.max(b.y0 - y, 0, y - b.y1));
+}
+
 export function hitItem(it: Item, x: number, y: number, r: number, linesOnly = false): boolean {
+	// A formula is solid: anywhere on its box counts, for the eraser too.
+	if (it.type === 'formula') return distBox(x, y, getCache(it).gbox) <= r;
 	const b = getCache(it).bbox;
 	if (x < b.x0 - r || x > b.x1 + r || y < b.y0 - r || y > b.y1 + r) return false;
 	const { pts, closed } = polyline(it);
@@ -425,6 +436,7 @@ export function translateItem(it: Item, dx: number, dy: number): Item {
 	if (it.type === 'stroke') {
 		return { ...it, points: it.points.map((p) => [round(p[0] + dx, 2), round(p[1] + dy, 2), p[2]] as Pt) };
 	}
+	if (it.type === 'formula') return { ...it, x: round(it.x + dx, 2), y: round(it.y + dy, 2) };
 	if (it.type === 'polygon') {
 		const mv = (ring: [number, number][]) => ring.map((p) => [round(p[0] + dx, 2), round(p[1] + dy, 2)] as [number, number]);
 		return { ...it, points: mv(it.points), ...(it.holes ? { holes: it.holes.map(mv) } : {}) };
@@ -458,12 +470,21 @@ export function parseDoc(text: string): CanvasDoc | null {
 	const raw = JSON.parse(text) as Partial<CanvasDoc>;
 	if (raw.type !== 'pen-canvas' || !Array.isArray(raw.items)) throw new Error(tr('不是 pen-canvas 文件', 'Not a pen-canvas file'));
 	const items = raw.items.filter((i: Item) => i && typeof i === 'object' && typeof i.type === 'string' &&
-		(i.type === 'stroke' || i.type === 'polygon' ? Array.isArray(i.points) && i.points.length > 0 : ['rect', 'ellipse', 'line', 'arrow'].includes(i.type)));
+		(i.type === 'stroke' || i.type === 'polygon' ? Array.isArray(i.points) && i.points.length > 0
+			: i.type === 'formula' ? typeof i.tex === 'string' && isFinite(i.x) && isFinite(i.y)
+				: ['rect', 'ellipse', 'line', 'arrow'].includes(i.type)));
 	for (const i of items) {
 		if (!i.id) i.id = uid();
 		if (typeof i.size !== 'number') i.size = 3;
 		if (!i.color) i.color = '#1e1e1e';
 		if (i.fill === undefined) i.fill = null;
+		if (i.type === 'formula') {
+			i.fill = null;
+			if (!(i.fontSize > 0)) i.fontSize = 24;
+			// Size until the view has measured the rendered formula.
+			if (!(i.w > 0)) i.w = Math.max(1, i.tex.length) * i.fontSize * 0.5;
+			if (!(i.h > 0)) i.h = i.fontSize * 1.2;
+		}
 		if (i.type === 'stroke') {
 			if (typeof i.thinning !== 'number') i.thinning = 0.6;
 			if (typeof i.smoothing !== 'number') i.smoothing = 0.5;
@@ -483,6 +504,7 @@ function segsCross(ax: number, ay: number, bx: number, by: number, cx: number, c
 /** True when the item's drawn line passes through the box (touching is enough). */
 export function itemTouchesBox(it: Item, b: BBox): boolean {
 	if (!intersects(getCache(it).gbox, b)) return false;
+	if (it.type === 'formula') return true;
 	const { pts, closed } = polyline(it);
 	const inBox = (p: number[]) => p[0] >= b.x0 && p[0] <= b.x1 && p[1] >= b.y0 && p[1] <= b.y1;
 	if (pts.some(inBox)) return true;
@@ -514,4 +536,9 @@ export function fillRings(it: Item): { rings: ArrayLike<number>[][]; evenodd: bo
 export function patternTile(density: number): number {
 	const d = density <= 10 ? density * 10 : density;
 	return Math.round(800 / Math.max(10, Math.min(100, d)));
+}
+
+/** A formula scaled about (ax, ay) by f (font size, position and box). */
+export function scaleFormula(it: FormulaItem, ax: number, ay: number, f: number): FormulaItem {
+	return { ...it, x: round(ax + (it.x - ax) * f, 2), y: round(ay + (it.y - ay) * f, 2), fontSize: round(it.fontSize * f, 2), w: round(it.w * f, 2), h: round(it.h * f, 2) };
 }

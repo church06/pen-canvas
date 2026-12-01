@@ -5,10 +5,11 @@ import { Modal, Notice, Platform, Scope, TextFileView, WorkspaceLeaf, addIcon, s
 import type PenCanvasPlugin from './main';
 import { tr } from './i18n';
 import { ColorPicker, PickerOptions, dragArea } from './picker';
-import { CanvasDoc, fillStyles, FillStyle, Item, Pt, ShapeItem, ShapeKind, StrokeItem } from './types';
+import { CanvasDoc, DrawerKind, fillStyles, FillStyle, FormulaItem, Item, Pt, ShapeItem, StrokeItem } from './types';
+import { FormulaModal, PerFont, mathLoaded, mathReady, renderTex } from './formula';
 import {
 	BBox, closedOutline, drawFill, fillTouchesCircle, drawItem, drawLine, drawShape, emptyDoc, hitItem, isFillOnly, pointInPoly, polygonArea, intersects, itemBBox, itemGeomBBox, itemTouchesBox, parseDoc, round, serialize,
-	strokeOutlinePath, translateItem, uid,
+	scaleFormula, strokeOutlinePath, translateItem, uid,
 } from './geometry';
 
 export const VIEW_TYPE = 'pen-canvas-view';
@@ -46,12 +47,14 @@ export const EXT = 'pencanvas';
 export const DARK_BG = '#1e1e1e';
 const DARK_BG_CONST = DARK_BG;
 
-type Tool = 'pen' | 'eraser' | 'select' | 'hand' | 'fill' | ShapeKind;
+type Tool = 'pen' | 'eraser' | 'select' | 'hand' | 'fill' | DrawerKind;
 
 interface Gesture {
 	pid: number;
 	pointerType: string;
-	kind: 'stroke' | 'shape' | 'erase' | 'box' | 'move' | 'pan';
+	kind: 'stroke' | 'shape' | 'erase' | 'box' | 'move' | 'pan' | 'scale' | 'formula';
+	hitId?: string; // move: the item under the pointer; formula: the formula to edit (none = new one here)
+	orig?: Item[]; anchor?: [number, number, number, number]; // scale: items before, top-left and bottom-right of the formulas
 	snapX?: number[]; snapY?: number[];
 	sel0?: BBox;
 	stroke?: StrokeItem;
@@ -82,6 +85,11 @@ export class PenCanvasView extends TextFileView {
 	private stage!: HTMLDivElement;
 	private base!: HTMLCanvasElement;
 	private live!: HTMLCanvasElement;
+	private fLayer: HTMLElement | null = null;
+	private fRO: ResizeObserver | null = null;
+	/** Rendered formulas by item id: el, and what it was rendered / measured for. */
+	private fEls = new Map<string, { el: HTMLElement; tex: string | null; fs: number; color: string; mw: number; mh: number }>();
+	private lastTap: { id: string; t: number; x: number; y: number } | null = null;
 	private bctx!: CanvasRenderingContext2D;
 	private lctx!: CanvasRenderingContext2D;
 	private msgEl!: HTMLDivElement;
@@ -130,7 +138,7 @@ export class PenCanvasView extends TextFileView {
 	private moveLayers: { rest: HTMLCanvasElement; sel: HTMLCanvasElement; scale: number; vx: number; vy: number } | null = null;
 	private pinch: { s0: number; vx0: number; vy0: number; cx0: number; cy0: number; d0: number } | null = null;
 
-	private diag = { desyncRequested: false, desyncGranted: false as boolean | undefined, types: new Set<string>(), last: '', glFill: false };
+	private diag = { desyncRequested: false, desyncGranted: false as boolean | undefined, types: new Set<string>(), last: '', glFill: false, math: false };
 
 	constructor(leaf: WorkspaceLeaf, plugin: PenCanvasPlugin) {
 		super(leaf);
@@ -204,7 +212,12 @@ export class PenCanvasView extends TextFileView {
 		}
 		this.diag.glFill = !!this.gl;
 		this.base = this.stage.createEl('canvas', { cls: 'pc-base' });
+		// Formulas are DOM elements (Obsidian's MathJax) between the base and the live canvas: above lines and fills
+		// (only their glyphs cover anything), below the stroke being drawn.
+		this.fLayer = this.stage.createDiv({ cls: 'pc-formulas' });
+		this.fRO = new ResizeObserver((es) => this.measureFormulas(es));
 		this.live = this.stage.createEl('canvas', { cls: 'pc-live' });
+		void mathReady().then((ok) => { this.diag.math = ok; if (ok) this.scheduleRender(); });
 		this.buildToolbar(root);
 		this.msgEl = this.stage.createDiv({ cls: 'pc-msg is-hidden', text: tr('文件内容无法解析为手写画布，已暂停编辑以保护原文件。', 'This file could not be read as a pen canvas. Editing is paused to protect it.') });
 		this.bctx = this.base.getContext('2d') as CanvasRenderingContext2D;
@@ -235,6 +248,7 @@ export class PenCanvasView extends TextFileView {
 
 	async onClose(): Promise<void> {
 		this.ro?.disconnect();
+		this.fRO?.disconnect();
 		if (this.raf) window.cancelAnimationFrame(this.raf);
 		this.gl?.dispose();
 		this.gl = null;
@@ -329,7 +343,8 @@ export class PenCanvasView extends TextFileView {
 	}
 	private backTool: Tool = 'pen'; // tool to return to when a toggle key is tapped again
 	private static TOGGLE_TOOLS: Tool[] = ['select', 'eraser', 'hand'];
-	private static SHAPES: ShapeKind[] = ['rect', 'ellipse', 'line', 'arrow'];
+	/** The shape drawer: the shapes and the formula tool. */
+	private static DRAWER: DrawerKind[] = ['rect', 'ellipse', 'line', 'arrow', 'formula'];
 	private shapeKey: Element | null = null;
 	private hubSvg: SVGSVGElement | null = null;
 	private hubLeft: boolean | null = null;
@@ -343,6 +358,7 @@ export class PenCanvasView extends TextFileView {
 			['select', 'mouse-pointer-2', tr('框选 / 移动', 'Select / move')], ['fill', 'paint-bucket', tr('填充（点封闭区域）', 'Fill (tap a closed area)')],
 			['hand', 'move', tr('平移', 'Pan')], ['rect', 'square', tr('矩形', 'Rectangle')], ['ellipse', 'circle', tr('椭圆', 'Ellipse')],
 			['line', 'minus', tr('直线', 'Line')], ['arrow', 'move-up-right', tr('箭头', 'Arrow')],
+			['formula', 'sigma', tr('公式 (LaTeX)：点画布放一个，点已有公式编辑', 'Formula (LaTeX): tap the canvas to add one, tap a formula to edit it')],
 		];
 	}
 
@@ -421,17 +437,17 @@ export class PenCanvasView extends TextFileView {
 			this.quickBtns.set(t, k.path);
 		}
 		// Shape key: shows the last used shape. Tap to use it; tap again while a shape is active to open the
-		// shape drawer, which slides the four shapes over the work zone (54 deg keys). Picking one, tapping the
+		// shape drawer, which slides the four shapes and the formula tool over the work zone (36 deg keys). Picking one, tapping the
 		// core or touching the canvas slides it back.
-		const shape = key('pc-key-work', tr('形状（选中时再点一次换形状）', 'Shapes (tap again while active to pick another shape)'), 90, 36, () => {
-			if ((PenCanvasView.SHAPES as Tool[]).includes(this.tool)) this.setDrawer(true);
+		const shape = key('pc-key-work', tr('形状 / 公式（选中时再点一次换别的）', 'Shapes / formula (tap again while active to pick another)'), 90, 36, () => {
+			if ((PenCanvasView.DRAWER as Tool[]).includes(this.tool)) this.setDrawer(true);
 			else this.setTool(this.plugin.settings.lastShape);
 		});
 		main.push(shape);
 		shape.ic.addClass('pc-shape-ic'); // small corner triangle: more shapes inside
 		this.shapeKey = shape.path;
 		for (const k of main) { k.path.classList.add('pc-key-main'); k.ic.addClass('pc-key-main-ic'); }
-		const rest = PenCanvasView.SHAPES.map((x) => PenCanvasView.TOOLS.find(([t]) => t === x) as [Tool, string, string]);
+		const rest = PenCanvasView.DRAWER.map((x) => PenCanvasView.TOOLS.find(([t]) => t === x) as [Tool, string, string]);
 		const step = 180 / rest.length; // the drawer covers the work group (pen to shape); the colour key stays
 		rest.forEach(([t, icon, label], i) => {
 			const k = key('pc-key-work', label, -72 + step * (i + 0.5), step, () => { this.setTool(t); this.setDrawer(false); }, icon);
@@ -1093,7 +1109,7 @@ export class PenCanvasView extends TextFileView {
 
 	private setSize(px: number, commit: boolean): void {
 		this.size = Math.max(1, Math.min(30, px));
-		if (commit && this.selected.size) this.mutateSelected((it) => (isFillOnly(it) ? it : { ...it, size: this.size }));
+		if (commit && this.selected.size) this.mutateSelected((it) => (isFillOnly(it) || it.type === 'formula' ? it : { ...it, size: this.size }));
 		this.refreshToolbar();
 	}
 
@@ -1115,8 +1131,8 @@ export class PenCanvasView extends TextFileView {
 	private setTool(t: Tool): void {
 		if (!PenCanvasView.TOGGLE_TOOLS.includes(t)) this.backTool = t;
 		this.tool = t;
-		if ((PenCanvasView.SHAPES as Tool[]).includes(t) && this.plugin.settings.lastShape !== t) {
-			this.plugin.settings.lastShape = t as ShapeKind;
+		if ((PenCanvasView.DRAWER as Tool[]).includes(t) && this.plugin.settings.lastShape !== t) {
+			this.plugin.settings.lastShape = t as DrawerKind;
 			void this.plugin.saveSettings();
 		}
 		if (t !== 'select' && this.selected.size) { this.selected.clear(); this.scheduleRender(); }
@@ -1151,7 +1167,7 @@ export class PenCanvasView extends TextFileView {
 		for (const [t, b] of this.toolBtns) b.toggleClass('is-active', t === this.tool);
 		for (const m of [this.quickBtns, this.drawerBtns]) for (const [t, b] of m) { b.classList.toggle('is-active', t === this.tool); this.keyIcon.get(b)?.toggleClass('is-active', t === this.tool); }
 		if (this.shapeKey) {
-			const on = (PenCanvasView.SHAPES as Tool[]).includes(this.tool), ic = this.keyIcon.get(this.shapeKey);
+			const on = (PenCanvasView.DRAWER as Tool[]).includes(this.tool), ic = this.keyIcon.get(this.shapeKey);
 			this.shapeKey.classList.toggle('is-active', on);
 			const si = PenCanvasView.TOOLS.find(([x]) => x === this.plugin.settings.lastShape);
 			if (ic && si) {
@@ -1259,6 +1275,7 @@ export class PenCanvasView extends TextFileView {
 
 	private drawSnap(): void {
 		this.renderGL();
+		this.layoutFormulas();
 		const sn = this.snap;
 		if (!sn || !this.bctx) return;
 		const c = this.bctx;
@@ -1293,7 +1310,151 @@ export class PenCanvasView extends TextFileView {
 		c.lineWidth = 1 / this.scale;
 		c.strokeStyle = '#4c8bf5';
 		c.strokeRect(sel.x0, sel.y0, sel.x1 - sel.x0, sel.y1 - sel.y0);
+		// Only formulas selected: a resize handle at the bottom-right corner.
+		if (this.formulasOnlySelected()) {
+			const k = PenCanvasView.HANDLE / this.scale;
+			c.setLineDash([]);
+			c.fillStyle = '#4c8bf5';
+			c.strokeStyle = '#ffffff';
+			c.beginPath(); c.rect(sel.x1 - k / 2, sel.y1 - k / 2, k, k); c.fill(); c.stroke();
+		}
 		c.restore();
+	}
+
+	/** Size of the formula resize handle in screen px. */
+	private static HANDLE = 14;
+
+	private formulasOnlySelected(): boolean {
+		if (!this.selected.size) return false;
+		for (const it of this.doc.items) if (this.selected.has(it.id) && it.type !== 'formula') return false;
+		return true;
+	}
+
+	// ---------- formulas ----------
+
+	/** Create, update, place and remove the formula elements to match the items and the view. */
+	private layoutFormulas(): void {
+		const layer = this.fLayer;
+		if (!layer) return;
+		const ready = mathLoaded();
+		const vb = this.viewBBox();
+		const moving = this.moveDx !== 0 || this.moveDy !== 0;
+		const seen = new Set<string>();
+		let order = 0;
+		for (const it of this.doc.items) {
+			if (it.type !== 'formula') continue;
+			seen.add(it.id);
+			let e = this.fEls.get(it.id);
+			if (!e) {
+				const el = layer.createDiv({ cls: 'pc-math pc-formula', attr: { 'data-id': it.id } });
+				e = { el, tex: null, fs: 0, color: '', mw: 0, mh: 0 };
+				this.fEls.set(it.id, e);
+				this.fRO?.observe(el);
+			}
+			const el = e.el;
+			// Keep the document order (later items on top).
+			if (layer.children[order] !== el) layer.insertBefore(el, layer.children[order] ?? null);
+			order++;
+			if (e.tex !== it.tex && (ready || e.tex === null)) {
+				if (ready) renderTex(el, it.tex);
+				else { el.empty(); el.createSpan({ cls: 'pc-math-raw', text: it.tex }); }
+				e.tex = ready ? it.tex : '';
+				e.mw = e.mh = 0;
+			}
+			if (e.fs !== it.fontSize) { el.style.fontSize = `${it.fontSize}px`; e.fs = it.fontSize; e.mw = e.mh = 0; }
+			if (e.color !== it.color) { el.style.color = it.color; e.color = it.color; }
+			const dx = moving && this.selected.has(it.id) ? this.moveDx : 0, dy = moving && this.selected.has(it.id) ? this.moveDy : 0;
+			const b = itemBBox(it);
+			const show = intersects({ x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy }, vb);
+			el.toggleClass('is-hidden', !show);
+			if (show) el.style.transform = `translate(${(this.vx + (it.x + dx) * this.scale).toFixed(2)}px, ${(this.vy + (it.y + dy) * this.scale).toFixed(2)}px) scale(${this.scale})`;
+			// Measured size differs from the stored one (new formula, fonts loaded, another device): adopt it.
+			if (e.mw > 0 && (Math.abs(e.mw - it.w) > 0.5 || Math.abs(e.mh - it.h) > 0.5)) this.queueSizeFix();
+		}
+		for (const [id, e] of this.fEls) if (!seen.has(id)) { this.fRO?.unobserve(e.el); e.el.remove(); this.fEls.delete(id); }
+	}
+
+	private measureFormulas(entries: ResizeObserverEntry[]): void {
+		let changed = false;
+		for (const en of entries) {
+			const el = en.target as HTMLElement, id = el.dataset.id;
+			const e = id ? this.fEls.get(id) : undefined;
+			const w = en.contentRect.width, h = en.contentRect.height;
+			if (!e || e.tex === null || !mathLoaded() || w <= 0 || h <= 0) continue; // hidden, or not rendered yet
+			e.mw = round(w, 2); e.mh = round(h, 2);
+			changed = true;
+		}
+		if (changed) this.queueSizeFix();
+	}
+
+	private sizeFixTimer = 0;
+	private queueSizeFix(): void {
+		if (this.sizeFixTimer) return;
+		this.sizeFixTimer = window.setTimeout(() => { this.sizeFixTimer = 0; this.fixFormulaSizes(); }, 30);
+	}
+
+	/**
+	 * Store the measured size of each formula in its item (for hit testing, the selection box and fitting). Not an
+	 * undoable edit; saved with the next change.
+	 */
+	private fixFormulaSizes(): void {
+		if (this.g) { this.queueSizeFix(); return; } // not while dragging: gestures hold the items
+		let any = false;
+		const items = this.doc.items.map((it) => {
+			if (it.type !== 'formula') return it;
+			const e = this.fEls.get(it.id);
+			if (!e || e.mw <= 0 || e.tex !== it.tex || e.fs !== it.fontSize) return it;
+			if (Math.abs(e.mw - it.w) <= 0.5 && Math.abs(e.mh - it.h) <= 0.5) return it;
+			any = true;
+			return { ...it, w: e.mw, h: e.mh };
+		});
+		if (!any) return;
+		this.doc.items = items;
+		this.scheduleRender();
+	}
+
+	/** Formula editor for an existing formula, or for a new one with its top-left corner at (x, y). */
+	private editFormula(target: FormulaItem | null, x = 0, y = 0): void {
+		if (this.broken !== null) return;
+		new FormulaModal(this.app, target?.tex ?? '', !target, (tex: string, per: PerFont | null) => {
+			if (this.broken !== null) return;
+			if (target) {
+				const cur = this.doc.items.find((it) => it.id === target.id);
+				if (!cur || cur.type !== 'formula' || tex === cur.tex) return;
+				if (!tex) { this.selected.delete(cur.id); this.removeItem(cur); return; }
+				this.replaceItem(cur, { ...cur, tex, ...(per ? { w: round(per.w * cur.fontSize, 2), h: round(per.h * cur.fontSize, 2) } : {}) });
+				return;
+			}
+			if (!tex) return;
+			// Readable at the current zoom: 24 px on screen.
+			const fs = round(24 / this.scale, 2);
+			const it: FormulaItem = {
+				type: 'formula', id: uid(), color: this.ink, size: 0, fill: null, tex, x: round(x, 2), y: round(y, 2), fontSize: fs,
+				w: round((per?.w ?? Math.max(1, tex.length) * 0.5) * fs, 2), h: round((per?.h ?? 1.2) * fs, 2),
+			};
+			this.commit(it);
+			// Select it, so it can be moved or resized right away; tapping the select key again returns to the formula tool.
+			this.setTool('select');
+			this.selected.clear();
+			this.selected.add(it.id);
+			this.scheduleRender();
+		}).open();
+	}
+
+	private removeItem(old: Item): void {
+		this.snapshot();
+		this.doc.items = this.doc.items.filter((it) => it !== old);
+		this.scheduleRender();
+		this.requestSave();
+	}
+
+	/** Topmost formula at (x, y) within r. */
+	private formulaAt(x: number, y: number, r: number): FormulaItem | null {
+		for (let i = this.doc.items.length - 1; i >= 0; i--) {
+			const it = this.doc.items[i];
+			if (it.type === 'formula' && hitItem(it, x, y, r)) return it;
+		}
+		return null;
 	}
 
 	private layer(): CanvasRenderingContext2D {
@@ -1309,6 +1470,7 @@ export class PenCanvasView extends TextFileView {
 		const c = this.bctx;
 		const moving = this.moveDx !== 0 || this.moveDy !== 0;
 		this.renderGL();
+		this.layoutFormulas();
 		if (!moving) this.moveLayers = null;
 		else if (this.moveLayers || this.lastRenderMs >= SLOW_MS) {
 			// Dragging a selection over a heavy scene: render the rest and the selection once, then just shift a bitmap.
@@ -1505,9 +1667,24 @@ export class PenCanvasView extends TextFileView {
 		} else if (tool === 'fill') {
 			const [x, y] = this.toWorld(e);
 			this.bucket(x, y);
+		} else if (tool === 'formula') {
+			// Tap: edit the formula under the pen, or add one here. Acts on pointer-up, so a drag does nothing.
+			const g = this.newGesture(e, 'formula');
+			g.hitId = this.formulaAt(g.sx, g.sy, 8 / this.scale)?.id;
+			this.g = g;
 		} else if (tool === 'select') {
 			const [x, y] = this.toWorld(e);
 			const sb = this.selectionBBox();
+			// Resize handle of a formula selection.
+			if (sb && this.formulasOnlySelected() && Math.hypot(x - sb.x1, y - sb.y1) * this.scale <= PenCanvasView.HANDLE) {
+				const gb = this.selectionGeomBBox() as BBox;
+				const g = this.newGesture(e, 'scale');
+				this.snapshot();
+				g.orig = this.doc.items;
+				g.anchor = [gb.x0, gb.y0, gb.x1, gb.y1];
+				this.g = g;
+				return;
+			}
 			// Tap/click on an item's outline (or inside a filled one) selects just that item, topmost first.
 			// Unfilled shapes are only hit on their line, so the outer of two nested circles can be picked alone.
 			const r = 8 / this.scale;
@@ -1528,6 +1705,7 @@ export class PenCanvasView extends TextFileView {
 			const inSel = sb && x >= sb.x0 && x <= sb.x1 && y >= sb.y0 && y <= sb.y1;
 			if (hit || inSel) {
 				const g = this.newGesture(e, 'move');
+				g.hitId = hit?.id;
 				g.sel0 = this.selectionGeomBBox() ?? undefined;
 				this.buildSnap(g, this.selected);
 				this.g = g;
@@ -1596,6 +1774,19 @@ export class PenCanvasView extends TextFileView {
 				this.clearCtx(this.lctx); this.applyT(this.lctx); drawShape(this.lctx, sh);
 				if (label) this.drawLabel(label, sh.x2, sh.y2);
 				else this.drawGuides(rx.at, ry.at);
+				break;
+			}
+			case 'scale': {
+				// Scale the selected formulas about the top-left corner: the pen's projection on the box diagonal.
+				const [ax, ay, bx, by] = g.anchor as [number, number, number, number];
+				const ux = bx - ax, uy = by - ay, l2 = ux * ux + uy * uy;
+				if (!l2) break;
+				let f = ((x - ax) * ux + (y - ay) * uy) / l2;
+				let minFs = Infinity;
+				for (const it of g.orig as Item[]) if (it.type === 'formula' && this.selected.has(it.id)) minFs = Math.min(minFs, it.fontSize);
+				f = Math.max(f, 4 / this.scale / minFs); // no smaller than 4 px on screen
+				this.doc.items = (g.orig as Item[]).map((it) => (it.type === 'formula' && this.selected.has(it.id) ? scaleFormula(it, ax, ay, f) : it));
+				this.scheduleRender();
 				break;
 			}
 			case 'box': {
@@ -1677,8 +1868,29 @@ export class PenCanvasView extends TextFileView {
 					this.snapshot();
 					this.doc.items = this.doc.items.map((it) => (this.selected.has(it.id) ? translateItem(it, dx, dy) : it));
 					this.requestSave();
+					this.lastTap = null;
+				} else if (g.hitId && Math.hypot(e.clientX - g.lx, e.clientY - g.ly) < 10) {
+					// Double tap on a formula opens its editor.
+					const now = performance.now(), lt = this.lastTap;
+					const hit = this.doc.items.find((it) => it.id === g.hitId);
+					if (lt && lt.id === g.hitId && now - lt.t < 450 && Math.hypot(e.clientX - lt.x, e.clientY - lt.y) < 24 && hit?.type === 'formula') {
+						this.lastTap = null;
+						this.later(() => this.editFormula(hit));
+					} else this.lastTap = { id: g.hitId, t: now, x: e.clientX, y: e.clientY };
 				}
 				this.scheduleRender();
+				break;
+			}
+			case 'scale': {
+				if (this.doc.items === g.orig) this.undoStack.pop(); // never moved: nothing to undo
+				else this.requestSave();
+				this.scheduleRender();
+				break;
+			}
+			case 'formula': {
+				if (Math.hypot(e.clientX - g.lx, e.clientY - g.ly) >= 10) break; // a drag, not a tap
+				const hit = g.hitId ? this.doc.items.find((it) => it.id === g.hitId) : undefined;
+				this.later(() => (hit?.type === 'formula' ? this.editFormula(hit) : this.editFormula(null, g.sx, g.sy)));
 				break;
 			}
 			case 'pan':
@@ -1691,9 +1903,19 @@ export class PenCanvasView extends TextFileView {
 		this.g = null;
 		if (!g) return;
 		if (g.kind === 'move') { this.moveDx = this.moveDy = 0; this.scheduleRender(); }
+		if (g.kind === 'scale' && g.orig) {
+			if (this.doc.items !== g.orig) { this.doc.items = g.orig; this.scheduleRender(); }
+			this.undoStack.pop();
+		}
 		if (g.kind === 'erase' && g.snapped) this.requestSave();
 		this.clearCtx(this.lctx);
 	}
+
+	/**
+	 * Run fn after the current pointer sequence: a modal opened on pointer-up could otherwise catch the click that
+	 * follows and close itself.
+	 */
+	private later(fn: () => void): void { window.setTimeout(fn, 60); }
 
 	private commit(it: Item): void {
 		this.snapshot();
@@ -1999,6 +2221,7 @@ export class PenCanvasView extends TextFileView {
 			tr(`desynchronized：请求=${this.diag.desyncRequested}，getContextAttributes 报告=${String(this.diag.desyncGranted)}`,
 				`desynchronized: requested=${this.diag.desyncRequested}, getContextAttributes reports=${String(this.diag.desyncGranted)}`),
 			tr(`WebGL 填充：${this.diag.glFill ? '开' : '关/不可用'}`, `WebGL fills: ${this.diag.glFill ? 'on' : 'off / unavailable'}`),
+			`MathJax: ${this.diag.math ? tr('已加载', 'loaded') : tr('未加载', 'not loaded')}`,
 			`getCoalescedEvents: ${typeof proto.getCoalescedEvents === 'function' ? tr('支持', 'supported') : tr('不支持', 'not supported')}`,
 			`getPredictedEvents: ${typeof proto.getPredictedEvents === 'function' ? tr('支持', 'supported') : tr('不支持', 'not supported')}`,
 			tr(`见到的输入类型：${[...this.diag.types].join(', ') || '（还没有）'}`, `Input types seen: ${[...this.diag.types].join(', ') || '(none yet)'}`),

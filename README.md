@@ -5,11 +5,12 @@ An infinite canvas for handwriting in Obsidian, for desktop and Android tablets 
 - **New canvas**: right-click a folder → *New pen canvas*, the ribbon pen icon, or the command *New pen canvas*. Files end in `.pencanvas`.
 - **Disc menu** (no toolbar): two handles sit on the outer ring at the top and bottom ends of the helper zone; drag either to move the disc; tap the bottom "···" for settings (canvas background, fit all, left-hand mode).
   - Centre: shows the current tool; tap for *Pan*, tap again for the previous tool.
-  - *Color / opacity* sits alone at the top, filled with the current color. Work keys: *Pen*, *Select / move*, *Eraser* (removes every item its circle touches, line or fill, as a whole; with a selection, tapping it deletes the selection), *Fill* (opens the pattern panel), *Shapes*. Select and Eraser go back to the previous tool when tapped again. While the eraser is active, the size slider sets the eraser size (6–100 px) instead of the line width. The Shapes key shows the last shape; tap it again while a shape is active to open the drawer with *Rectangle*, *Ellipse*, *Line* and *Arrow*.
+  - *Color / opacity* sits alone at the top, filled with the current color. Work keys: *Pen*, *Select / move*, *Eraser* (removes every item its circle touches, line or fill, as a whole; with a selection, tapping it deletes the selection), *Fill* (opens the pattern panel), *Shapes*. Select and Eraser go back to the previous tool when tapped again. While the eraser is active, the size slider sets the eraser size (6–100 px) instead of the line width. The Shapes key shows the last shape; tap it again while a shape is active to open the drawer with *Rectangle*, *Ellipse*, *Line*, *Arrow* and *Formula* (Σ).
   - Helper keys: *Undo*, *Redo*, *Copy selection*, *Paste*.
   - Outer ring, on the work-zone side: the upper arc sets the size (larger towards the middle), the lower arc the opacity (larger towards the middle). They are dimmed with the select tool when nothing is selected.
   - *Left-hand mode* mirrors the keys only.
 - **Color fan**: 15 hues × 4 shades with hex codes, plus your last 3 custom colors. Drag or scroll to turn it. *Custom* opens a picker with a saturation/brightness square, a hue bar and HEX / RGB / HSB fields.
+- **LaTeX formulas**: in the Shapes drawer (Σ key). Tap the canvas, type LaTeX (insert buttons for fractions, roots, sums, Greek letters…; live preview), *Done*. The formula is rendered by Obsidian's own MathJax and stays editable: the file keeps the LaTeX source, not a picture. Double-tap a formula with *Select* (or tap it with the formula tool) to edit it again; clear the text to delete it. Select, move, recolor, copy/paste, undo and erase work like any other item; drag the square handle at the bottom-right of the selection to resize. Tapping outside the editor or Esc keeps your changes; only *Cancel* discards them.
 - **Fill**: tap inside a closed area; styles *Solid*, *Hatch*, *Crosshatch*, *Dots*, *Stipple* with a density slider. Small gaps (default 5 px) still count as closed.
 - **Snapping**: shapes and moved selections snap to other shapes' edges and centres; ellipses/rectangles pause at 1:1, 4:3, 2:1…, lines at multiples of 45°.
 - **Touch and keys**: one finger pans, two fingers zoom (with *Draw with pen only*). Mouse: left draws, middle or wheel pans, Ctrl+wheel zooms. Ctrl+Z / Ctrl+Shift+Z, Ctrl+C / X / V, Ctrl+D duplicates, Delete removes the selection.
@@ -22,7 +23,7 @@ Manually: copy `main.js`, `manifest.json` and `styles.css` from the latest relea
 
 ## File format
 
-`.pencanvas` files are plain JSON (one item per line), so they sync and diff well. Each stroke stores its own rendering settings, so changing the settings never changes old drawings, and a file that cannot be read is opened read-only and never overwritten.
+`.pencanvas` files are plain JSON (one item per line), so they sync and diff well. A formula is stored as `{"type":"formula","tex":"…","x":…,"y":…,"fontSize":…,"w":…,"h":…,"color":…}`. Versions before 1.1.0 do not know formulas and drop them when they save the file, so update the plugin on every device before using them. Each stroke stores its own rendering settings, so changing the settings never changes old drawings, and a file that cannot be read is opened read-only and never overwritten.
 
 ## Development
 
@@ -42,9 +43,10 @@ Obsidian 无限画布 + 手写插件。电脑和安卓平板都能用。
 - 文件列表右键「新建手写画布」（在该文件夹里建），或左侧功能区「笔」图标、命令「新建手写画布」：新建 `手写画布.pencanvas`。
 - 选择工具：点在线条上选中这一个（最上层优先，未填充的形状只在线上才算点中，所以嵌套时能只选外圈），按住直接拖动；Shift+点击加选；在空白处拖框，框碰到元素的线条就选中（只框外圈的一段线就只选外圈）。
 - 橡皮：像绘图软件一样只看橡皮圆圈的范围，圆圈边缘碰到的线条或填充，整笔（连同它的填充）删掉。橡皮大小用圆盘的粗细滑条调（选中橡皮时粗细滑条变成橡皮大小，6–100 px）。有选中内容时点橡皮键，直接删除选中。
-- 工具：笔、橡皮（整笔擦除；有选中时点它删除选中）、框选/移动、平移、矩形、椭圆、直线、箭头。
-- 圆盘菜单（参考 Concepts）：没有顶部工具栏，一个可拖动的圆盘。辅助区外侧上下两端各有一个手柄（和辅助区上下边缘对齐），拖动可移动圆盘（位置会记住）；上面是 3×2 点阵（拖动用），下面是“···”，轻点打开设置菜单（画布背景、显示全部、左手模式）。中心显示当前工具，点一下切到平移，再点回到上一个工具。中间一圈是 10 个 36° 的扇形按键：正上方是单独的颜色键（整个键铺满当前颜色）；紫色工作区从它右边起顺时针是笔、框选、橡皮、填充（点开图案面板）、形状（正下方，显示上次用的形状，角上的小三角（在工作区那一侧，左手模式在左下）表示里面还有别的形状；形状已选中时再点一次，笔到形状这一段会像抽屉一样换成矩形、椭圆、直线、箭头四个大键，选完、点中心或点画布自动收回），框选/橡皮再点一次回到上一个工具；青色辅助区居中在左侧，从上到下撤销、重做、复制、粘贴。分四组：颜色、工作区、撤销/重做、复制/粘贴，组与组之间留一道缝，组内按键之间不分隔。左手模式只把这一圈左右镜像，圆盘位置和外圈滑条不变。最外圈工作区那一侧：上段拖动调粗细（往下变粗），下段调透明度（往上变大），两段在中间留空隔开；辅助区那一侧不放滑条。点颜色弹出扇形色板（15 列 × 4 档 + 自定义，每格标色号；自定义那一列外面三格是最近用过的 3 个自定义色，没有就空着），色块之间无边框紧挨着；沿扇形拖动（松手后带惯性）或滚轮可以转动。
+- 工具：笔、橡皮（整笔擦除；有选中时点它删除选中）、框选/移动、平移、矩形、椭圆、直线、箭头、公式。
+- 圆盘菜单（参考 Concepts）：没有顶部工具栏，一个可拖动的圆盘。辅助区外侧上下两端各有一个手柄（和辅助区上下边缘对齐），拖动可移动圆盘（位置会记住）；上面是 3×2 点阵（拖动用），下面是“···”，轻点打开设置菜单（画布背景、显示全部、左手模式）。中心显示当前工具，点一下切到平移，再点回到上一个工具。中间一圈是 10 个 36° 的扇形按键：正上方是单独的颜色键（整个键铺满当前颜色）；紫色工作区从它右边起顺时针是笔、框选、橡皮、填充（点开图案面板）、形状（正下方，显示上次用的形状，角上的小三角（在工作区那一侧，左手模式在左下）表示里面还有别的形状；形状已选中时再点一次，笔到形状这一段会像抽屉一样换成矩形、椭圆、直线、箭头、公式（Σ）五个键，选完、点中心或点画布自动收回），框选/橡皮再点一次回到上一个工具；青色辅助区居中在左侧，从上到下撤销、重做、复制、粘贴。分四组：颜色、工作区、撤销/重做、复制/粘贴，组与组之间留一道缝，组内按键之间不分隔。左手模式只把这一圈左右镜像，圆盘位置和外圈滑条不变。最外圈工作区那一侧：上段拖动调粗细（往下变粗），下段调透明度（往上变大），两段在中间留空隔开；辅助区那一侧不放滑条。点颜色弹出扇形色板（15 列 × 4 档 + 自定义，每格标色号；自定义那一列外面三格是最近用过的 3 个自定义色，没有就空着），色块之间无边框紧挨着；沿扇形拖动（松手后带惯性）或滚轮可以转动。
 - 颜色（Obsidian 默认调色板 + 自定义取色器：饱和度/亮度方块、色相条、HEX / RGB / HSB 数值）、透明度（滑条或直接输入百分比）。圆盘外圈工作区那一侧：上段调粗细（往下拖变粗），下段调透明度（往上拖变大）；框选且没选中东西时两条变暗不可用。
+- LaTeX 公式：在形状抽屉里（Σ 键）。点画布，输入 LaTeX（有分式、根号、求和、积分、希腊字母等插入按钮，下面实时预览），点「完成」。公式用 Obsidian 自带的 MathJax 渲染，文件里存的是 LaTeX 源码，不是图片，随时能改：用框选工具双击公式（或用公式工具点它）重新打开编辑，清空内容再完成就是删除。选中、移动、改颜色/透明度、复制粘贴、撤销、橡皮擦都和其他元素一样；只选中公式时选框右下角有一个方块手柄，拖动缩放大小。编辑框里点外面或按 Esc 也会保留修改，只有「取消」会放弃。
 - 复制/粘贴：选中后点菜单里的复制、粘贴按钮，或 Ctrl+C / Ctrl+X / Ctrl+V，Ctrl+D 原地复制一份。可以跨画布粘贴。
 - 填充默认用 WebGL（显卡）绘制：图案逐像素计算，放大不糊、大量填充不卡；缩小到图案比像素还细时淡化成平均灰度，避免闪烁。设置里可关闭（改回 Canvas 2D），WebGL 不可用时自动回退。
 - 画布背景色（BG，色块选择，记住上次的选择）。没选过时跟随主题：暗色主题黑底白笔，亮色主题白底黑笔。
@@ -64,9 +66,11 @@ Obsidian 无限画布 + 手写插件。电脑和安卓平板都能用。
 {"type":"pen-canvas","version":1,"background":"#ffffff","items":[
 {"type":"stroke","id":"…","color":"#1e1e1e","size":3,"fill":null,"thinning":0.6,"smoothing":0.5,"streamline":0.3,"sim":false,"points":[[x,y,压力],…]},
 {"type":"rect","id":"…","color":"#1e1e1e","size":3,"fill":"#1e1e1e40","x1":0,"y1":0,"x2":100,"y2":50},
-{"type":"arrow","id":"…","color":"#e03131","size":3,"fill":null,"x1":0,"y1":0,"x2":100,"y2":50}
+{"type":"arrow","id":"…","color":"#e03131","size":3,"fill":null,"x1":0,"y1":0,"x2":100,"y2":50},
+{"type":"formula","id":"…","color":"#1e1e1e","size":0,"fill":null,"tex":"\\frac{a}{b}","x":0,"y":0,"fontSize":24,"w":20,"h":40}
 ]}
 ```
+公式：`tex` 是 LaTeX 源码，`x`/`y` 是左上角，`fontSize` 是字号，`w`/`h` 是渲染后的大小（插件会自动更新）。1.1.0 之前的版本不认识公式，保存时会把它们丢掉，所以电脑和平板都要先更新插件再用公式。
 形状类型：`rect` `ellipse` `line` `arrow`，以及 `polygon`（`points: [[x,y],…]`，任意多边形）。颜色可以是 `#rrggbbaa`（带透明度）。笔画的渲染参数跟着笔画保存，所以改设置不会改变旧笔画，两台设备显示一致。
 文件解析失败时插件不会写回，避免损坏同步中的文件。
 

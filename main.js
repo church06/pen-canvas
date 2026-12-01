@@ -23,7 +23,7 @@ __export(main_exports, {
   default: () => PenCanvasPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian3 = require("obsidian");
+var import_obsidian4 = require("obsidian");
 
 // src/i18n.ts
 var import_obsidian = require("obsidian");
@@ -287,6 +287,7 @@ function shapePath(it) {
 function polyline(it) {
   if (it.type === "stroke") return { pts: it.points, closed: !!it.fill };
   if (it.type === "polygon") return { pts: it.points, closed: true };
+  if (it.type === "formula") return { pts: [[it.x, it.y], [it.x + it.w, it.y], [it.x + it.w, it.y + it.h], [it.x, it.y + it.h]], closed: true };
   if (it.type === "rect") return { pts: [[it.x1, it.y1], [it.x2, it.y1], [it.x2, it.y2], [it.x1, it.y2]], closed: true };
   if (it.type === "ellipse") {
     const cx = (it.x1 + it.x2) / 2, cy = (it.y1 + it.y2) / 2;
@@ -320,6 +321,8 @@ function getCache(it) {
   } else if (it.type === "polygon") {
     c2 = { path: polygonPath(it.points), bbox, gbox };
     for (const h2 of (_a = it.holes) != null ? _a : []) c2.path.addPath(polygonPath(h2));
+  } else if (it.type === "formula") {
+    c2 = { path: new Path2D(), bbox, gbox };
   } else {
     const sp = shapePath(it);
     c2 = { path: sp.path, head: sp.head, bbox, gbox };
@@ -504,6 +507,7 @@ function drawFill(ctx, it) {
   ctx.fill(path, rule);
 }
 function drawLine(ctx, it) {
+  if (it.type === "formula") return;
   const c2 = getCache(it);
   if (it.type === "stroke") {
     ctx.fillStyle = it.color;
@@ -549,7 +553,7 @@ function polygonArea(pts) {
   return Math.abs(a2 / 2);
 }
 function closedOutline(it) {
-  if (it.type === "line" || it.type === "arrow" || isFillOnly(it)) return null;
+  if (it.type === "line" || it.type === "arrow" || it.type === "formula" || isFillOnly(it)) return null;
   const { pts } = polyline(it);
   if (it.type !== "stroke") return pts;
   if (pts.length < 3) return null;
@@ -599,8 +603,12 @@ function inPoly(x2, y2, pts) {
   }
   return inside;
 }
+function distBox(x2, y2, b2) {
+  return Math.hypot(Math.max(b2.x0 - x2, 0, x2 - b2.x1), Math.max(b2.y0 - y2, 0, y2 - b2.y1));
+}
 function hitItem(it, x2, y2, r2, linesOnly = false) {
   var _a;
+  if (it.type === "formula") return distBox(x2, y2, getCache(it).gbox) <= r2;
   const b2 = getCache(it).bbox;
   if (x2 < b2.x0 - r2 || x2 > b2.x1 + r2 || y2 < b2.y0 - r2 || y2 > b2.y1 + r2) return false;
   const { pts, closed } = polyline(it);
@@ -619,6 +627,7 @@ function translateItem(it, dx, dy) {
   if (it.type === "stroke") {
     return { ...it, points: it.points.map((p2) => [round(p2[0] + dx, 2), round(p2[1] + dy, 2), p2[2]]) };
   }
+  if (it.type === "formula") return { ...it, x: round(it.x + dx, 2), y: round(it.y + dy, 2) };
   if (it.type === "polygon") {
     const mv = (ring) => ring.map((p2) => [round(p2[0] + dx, 2), round(p2[1] + dy, 2)]);
     return { ...it, points: mv(it.points), ...it.holes ? { holes: it.holes.map(mv) } : {} };
@@ -644,12 +653,18 @@ function parseDoc(text) {
   if (!text.trim()) return null;
   const raw = JSON.parse(text);
   if (raw.type !== "pen-canvas" || !Array.isArray(raw.items)) throw new Error(tr("\u4E0D\u662F pen-canvas \u6587\u4EF6", "Not a pen-canvas file"));
-  const items = raw.items.filter((i2) => i2 && typeof i2 === "object" && typeof i2.type === "string" && (i2.type === "stroke" || i2.type === "polygon" ? Array.isArray(i2.points) && i2.points.length > 0 : ["rect", "ellipse", "line", "arrow"].includes(i2.type)));
+  const items = raw.items.filter((i2) => i2 && typeof i2 === "object" && typeof i2.type === "string" && (i2.type === "stroke" || i2.type === "polygon" ? Array.isArray(i2.points) && i2.points.length > 0 : i2.type === "formula" ? typeof i2.tex === "string" && isFinite(i2.x) && isFinite(i2.y) : ["rect", "ellipse", "line", "arrow"].includes(i2.type)));
   for (const i2 of items) {
     if (!i2.id) i2.id = uid();
     if (typeof i2.size !== "number") i2.size = 3;
     if (!i2.color) i2.color = "#1e1e1e";
     if (i2.fill === void 0) i2.fill = null;
+    if (i2.type === "formula") {
+      i2.fill = null;
+      if (!(i2.fontSize > 0)) i2.fontSize = 24;
+      if (!(i2.w > 0)) i2.w = Math.max(1, i2.tex.length) * i2.fontSize * 0.5;
+      if (!(i2.h > 0)) i2.h = i2.fontSize * 1.2;
+    }
     if (i2.type === "stroke") {
       if (typeof i2.thinning !== "number") i2.thinning = 0.6;
       if (typeof i2.smoothing !== "number") i2.smoothing = 0.5;
@@ -666,6 +681,7 @@ function segsCross(ax, ay, bx, by, cx, cy, dx, dy) {
 }
 function itemTouchesBox(it, b2) {
   if (!intersects(getCache(it).gbox, b2)) return false;
+  if (it.type === "formula") return true;
   const { pts, closed } = polyline(it);
   const inBox = (p2) => p2[0] >= b2.x0 && p2[0] <= b2.x1 && p2[1] >= b2.y0 && p2[1] <= b2.y1;
   if (pts.some(inBox)) return true;
@@ -697,6 +713,9 @@ function fillRings(it) {
 function patternTile(density) {
   const d2 = density <= 10 ? density * 10 : density;
   return Math.round(800 / Math.max(10, Math.min(100, d2)));
+}
+function scaleFormula(it, ax, ay, f2) {
+  return { ...it, x: round(ax + (it.x - ax) * f2, 2), y: round(ay + (it.y - ay) * f2, 2), fontSize: round(it.fontSize * f2, 2), w: round(it.w * f2, 2), h: round(it.h * f2, 2) };
 }
 
 // src/fill.ts
@@ -1325,7 +1344,7 @@ function smoothPath(pts, fromVertex = true) {
 }
 
 // src/view.ts
-var import_obsidian2 = require("obsidian");
+var import_obsidian3 = require("obsidian");
 
 // src/picker.ts
 var clamp01 = (v2) => Math.max(0, Math.min(1, v2));
@@ -1540,6 +1559,154 @@ var DEFAULT_SETTINGS = {
   lang: "auto"
 };
 
+// src/formula.ts
+var import_obsidian2 = require("obsidian");
+var mathJax = null;
+var loaded = false;
+function mathReady() {
+  mathJax != null ? mathJax : mathJax = (0, import_obsidian2.loadMathJax)().then(() => loaded = true, (e2) => {
+    console.error("[pen-canvas] MathJax failed to load", e2);
+    return false;
+  });
+  return mathJax;
+}
+function mathLoaded() {
+  return loaded;
+}
+var flushTimer = 0;
+function flushMath() {
+  if (flushTimer) return;
+  flushTimer = window.setTimeout(() => {
+    flushTimer = 0;
+    void (0, import_obsidian2.finishRenderMath)();
+  }, 0);
+}
+function renderTex(el, tex) {
+  el.empty();
+  try {
+    el.appendChild((0, import_obsidian2.renderMath)(tex, true));
+    flushMath();
+    return true;
+  } catch (e2) {
+    console.error("[pen-canvas] formula render failed", e2);
+    el.createSpan({ cls: "pc-math-raw", text: tex });
+    return false;
+  }
+}
+var PREVIEW_PX = 24;
+var SNIPPETS = [
+  ["a\u2044b", "\\frac{}{}"],
+  ["\u221A", "\\sqrt{}"],
+  ["x\xB2", "^{}"],
+  ["x\u1D62", "_{}"],
+  ["\u2211", "\\sum_{}^{}"],
+  ["\u222B", "\\int_{}^{}"],
+  ["lim", "\\lim_{x \\to }"],
+  ["( )", "\\left(  \\right)"],
+  ["\u03B1", "\\alpha "],
+  ["\u03B2", "\\beta "],
+  ["\u03B8", "\\theta "],
+  ["\u03BB", "\\lambda "],
+  ["\u03C0", "\\pi "],
+  ["\u221E", "\\infty "],
+  ["\xB7", "\\cdot "],
+  ["\xD7", "\\times "],
+  ["\u2264", "\\le "],
+  ["\u2265", "\\ge "],
+  ["\u2260", "\\ne "],
+  ["\u2192", "\\to "]
+];
+var FormulaModal = class extends import_obsidian2.Modal {
+  constructor(app, tex, isNew, onDone) {
+    super(app);
+    this.tex = tex;
+    this.isNew = isNew;
+    this.onDone = onDone;
+    this.timer = 0;
+    this.cancelled = false;
+    this.done = false;
+  }
+  onOpen() {
+    this.modalEl.addClass("pc-formula-modal");
+    this.titleEl.setText(this.isNew ? tr("\u63D2\u5165\u516C\u5F0F (LaTeX)", "Insert formula (LaTeX)") : tr("\u7F16\u8F91\u516C\u5F0F (LaTeX)", "Edit formula (LaTeX)"));
+    const c2 = this.contentEl;
+    this.input = c2.createEl("textarea", { cls: "pc-formula-input", attr: { rows: "3", spellcheck: "false", autocapitalize: "off", autocomplete: "off", placeholder: "e.g. \\frac{a}{b} = \\sqrt{x^2 + 1}" } });
+    this.input.value = this.tex;
+    this.input.addEventListener("input", () => this.schedule());
+    this.input.addEventListener("keydown", (e2) => {
+      if (e2.key === "Enter" && (e2.ctrlKey || e2.metaKey)) {
+        e2.preventDefault();
+        this.close();
+      }
+    });
+    const bar = c2.createDiv({ cls: "pc-formula-snippets" });
+    for (const [label, text] of SNIPPETS) {
+      const b2 = bar.createEl("button", { cls: "pc-formula-snippet", text: label, attr: { "aria-label": text.trim() } });
+      b2.addEventListener("pointerdown", (e2) => e2.preventDefault());
+      b2.addEventListener("click", () => this.insert(text));
+    }
+    this.preview = c2.createDiv({ cls: "pc-formula-preview" });
+    this.box = this.preview.createDiv({ cls: "pc-math" });
+    this.box.style.fontSize = `${PREVIEW_PX}px`;
+    const acts = c2.createDiv({ cls: "modal-button-container" });
+    acts.createEl("button", { text: tr("\u53D6\u6D88", "Cancel") }).addEventListener("click", () => {
+      this.cancelled = true;
+      this.close();
+    });
+    acts.createEl("button", { cls: "mod-cta", text: tr("\u5B8C\u6210", "Done") }).addEventListener("click", () => this.close());
+    c2.createDiv({ cls: "pc-formula-hint", text: tr("Ctrl/\u2318+Enter \u5B8C\u6210\u3002\u70B9\u5916\u9762\u6216\u6309 Esc \u4E5F\u4F1A\u4FDD\u7559\u4FEE\u6539\uFF0C\u53EA\u6709\u201C\u53D6\u6D88\u201D\u4F1A\u653E\u5F03\u3002\u6E05\u7A7A\u5185\u5BB9\u5E76\u5B8C\u6210 = \u5220\u9664\u516C\u5F0F\u3002", "Ctrl/\u2318+Enter to finish. Tapping outside or Esc also keeps your changes; only Cancel discards them. Clear the text and finish to delete the formula.") });
+    this.update();
+    window.setTimeout(() => {
+      this.input.focus();
+      this.input.setSelectionRange(this.input.value.length, this.input.value.length);
+    }, 50);
+  }
+  onClose() {
+    window.clearTimeout(this.timer);
+    if (this.cancelled || this.done) return;
+    this.done = true;
+    const tex = this.input.value.trim();
+    let per2 = null;
+    if (tex && loaded) {
+      renderTex(this.box, tex);
+      const r2 = this.box.getBoundingClientRect();
+      if (r2.width > 0 && r2.height > 0) per2 = { w: r2.width / PREVIEW_PX, h: r2.height / PREVIEW_PX };
+    }
+    this.onDone(tex, per2);
+    this.contentEl.empty();
+  }
+  insert(text) {
+    var _a, _b;
+    const t2 = this.input, a2 = (_a = t2.selectionStart) != null ? _a : t2.value.length, b2 = (_b = t2.selectionEnd) != null ? _b : a2;
+    t2.value = t2.value.slice(0, a2) + text + t2.value.slice(b2);
+    let at = text.indexOf("{}");
+    at = at >= 0 ? at + 1 : text.indexOf("  ") >= 0 ? text.indexOf("  ") + 1 : text.length;
+    t2.focus();
+    t2.setSelectionRange(a2 + at, a2 + at);
+    this.schedule();
+  }
+  schedule() {
+    window.clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => this.update(), 120);
+  }
+  update() {
+    const tex = this.input.value.trim();
+    if (!tex) {
+      this.box.empty();
+      this.box.createSpan({ cls: "pc-formula-empty", text: tr("\uFF08\u9884\u89C8\uFF09", "(preview)") });
+      return;
+    }
+    void mathReady().then((ok) => {
+      if (this.input.value.trim() !== tex) return;
+      if (!ok) {
+        this.box.setText(tr("MathJax \u65E0\u6CD5\u52A0\u8F7D\uFF0C\u53EA\u80FD\u4FDD\u5B58\u6E90\u7801\u3002", "MathJax could not be loaded; only the source is saved."));
+        return;
+      }
+      renderTex(this.box, tex);
+    });
+  }
+};
+
 // src/view.ts
 var VIEW_TYPE = "pen-canvas-view";
 function mixHex(a2, b2, t2) {
@@ -1573,7 +1740,7 @@ var FAN_COLUMNS = [
 var SLOW_MS = 10;
 var clipboard = [];
 var pasteCount = 0;
-(0, import_obsidian2.addIcon)("pc-left-hand", '<g transform="translate(100,0) scale(-4.1667,4.1667)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></g>');
+(0, import_obsidian3.addIcon)("pc-left-hand", '<g transform="translate(100,0) scale(-4.1667,4.1667)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></g>');
 var EXT = "pencanvas";
 var DARK_BG = "#1e1e1e";
 var DARK_BG_CONST = DARK_BG;
@@ -1586,11 +1753,16 @@ var backgrounds = () => [
   [tr("\u6DF1\u7070", "Dark grey"), "#2b2b2b"],
   [tr("\u9ED1\u8272", "Black"), "#111111"]
 ];
-var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView {
+var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView {
   constructor(leaf, plugin) {
     super(leaf);
     this.doc = emptyDoc("#ffffff");
     this.broken = null;
+    this.fLayer = null;
+    this.fRO = null;
+    /** Rendered formulas by item id: el, and what it was rendered / measured for. */
+    this.fEls = /* @__PURE__ */ new Map();
+    this.lastTap = null;
     this.toolBtns = /* @__PURE__ */ new Map();
     this.colorBtns = [];
     // icon slot of the colour key (empty: the key itself shows the colour)
@@ -1631,7 +1803,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     this.snap = null;
     this.moveLayers = null;
     this.pinch = null;
-    this.diag = { desyncRequested: false, desyncGranted: false, types: /* @__PURE__ */ new Set(), last: "", glFill: false };
+    this.diag = { desyncRequested: false, desyncGranted: false, types: /* @__PURE__ */ new Set(), last: "", glFill: false, math: false };
     this.swallowClickUntil = 0;
     /** Last pointer events on the disc, shown in the diagnostics (to debug pens that behave differently). */
     this.hubEvents = [];
@@ -1650,6 +1822,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     this.fanDir = 45;
     this.fanOff = 0;
     this.slidersDrawnOff = false;
+    this.sizeFixTimer = 0;
     this.onDown = (e2) => {
       if (this.broken !== null) return;
       this.diag.types.add(e2.pointerType);
@@ -1755,6 +1928,18 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
           else this.drawGuides(rx.at, ry.at);
           break;
         }
+        case "scale": {
+          const [ax, ay, bx, by] = g2.anchor;
+          const ux = bx - ax, uy = by - ay, l2 = ux * ux + uy * uy;
+          if (!l2) break;
+          let f2 = ((x2 - ax) * ux + (y2 - ay) * uy) / l2;
+          let minFs = Infinity;
+          for (const it of g2.orig) if (it.type === "formula" && this.selected.has(it.id)) minFs = Math.min(minFs, it.fontSize);
+          f2 = Math.max(f2, 4 / this.scale / minFs);
+          this.doc.items = g2.orig.map((it) => it.type === "formula" && this.selected.has(it.id) ? scaleFormula(it, ax, ay, f2) : it);
+          this.scheduleRender();
+          break;
+        }
         case "box": {
           const c2 = this.lctx;
           this.clearCtx(c2);
@@ -1841,8 +2026,28 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
             this.snapshot();
             this.doc.items = this.doc.items.map((it) => this.selected.has(it.id) ? translateItem(it, dx, dy) : it);
             this.requestSave();
+            this.lastTap = null;
+          } else if (g2.hitId && Math.hypot(e2.clientX - g2.lx, e2.clientY - g2.ly) < 10) {
+            const now = performance.now(), lt = this.lastTap;
+            const hit = this.doc.items.find((it) => it.id === g2.hitId);
+            if (lt && lt.id === g2.hitId && now - lt.t < 450 && Math.hypot(e2.clientX - lt.x, e2.clientY - lt.y) < 24 && (hit == null ? void 0 : hit.type) === "formula") {
+              this.lastTap = null;
+              this.later(() => this.editFormula(hit));
+            } else this.lastTap = { id: g2.hitId, t: now, x: e2.clientX, y: e2.clientY };
           }
           this.scheduleRender();
+          break;
+        }
+        case "scale": {
+          if (this.doc.items === g2.orig) this.undoStack.pop();
+          else this.requestSave();
+          this.scheduleRender();
+          break;
+        }
+        case "formula": {
+          if (Math.hypot(e2.clientX - g2.lx, e2.clientY - g2.ly) >= 10) break;
+          const hit = g2.hitId ? this.doc.items.find((it) => it.id === g2.hitId) : void 0;
+          this.later(() => (hit == null ? void 0 : hit.type) === "formula" ? this.editFormula(hit) : this.editFormula(null, g2.sx, g2.sy));
           break;
         }
         case "pan":
@@ -1867,7 +2072,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     };
     this.plugin = plugin;
     this.color = activeDocument.body.classList.contains("theme-dark") ? "#ffffff" : "#1e1e1e";
-    this.scope = new import_obsidian2.Scope(this.app.scope);
+    this.scope = new import_obsidian3.Scope(this.app.scope);
     this.scope.register(["Mod"], "z", () => {
       this.undo();
       return false;
@@ -1935,7 +2140,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     } catch (e2) {
       this.broken = data;
       this.doc = emptyDoc(this.plugin.newBackground());
-      new import_obsidian2.Notice(tr("\u624B\u5199\u753B\u5E03\uFF1A\u6587\u4EF6\u65E0\u6CD5\u89E3\u6790\uFF0C\u5DF2\u8FDB\u5165\u53EA\u8BFB\u4FDD\u62A4\uFF0C\u4E0D\u4F1A\u5199\u56DE\u3002", "Pen canvas: this file could not be read. It is open read-only and will not be saved. ") + String(e2));
+      new import_obsidian3.Notice(tr("\u624B\u5199\u753B\u5E03\uFF1A\u6587\u4EF6\u65E0\u6CD5\u89E3\u6790\uFF0C\u5DF2\u8FDB\u5165\u53EA\u8BFB\u4FDD\u62A4\uFF0C\u4E0D\u4F1A\u5199\u56DE\u3002", "Pen canvas: this file could not be read. It is open read-only and will not be saved. ") + String(e2));
     }
     if (clear) {
       this.undoStack = [];
@@ -1972,7 +2177,13 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     }
     this.diag.glFill = !!this.gl;
     this.base = this.stage.createEl("canvas", { cls: "pc-base" });
+    this.fLayer = this.stage.createDiv({ cls: "pc-formulas" });
+    this.fRO = new ResizeObserver((es) => this.measureFormulas(es));
     this.live = this.stage.createEl("canvas", { cls: "pc-live" });
+    void mathReady().then((ok) => {
+      this.diag.math = ok;
+      if (ok) this.scheduleRender();
+    });
     this.buildToolbar(root);
     this.msgEl = this.stage.createDiv({ cls: "pc-msg is-hidden", text: tr("\u6587\u4EF6\u5185\u5BB9\u65E0\u6CD5\u89E3\u6790\u4E3A\u624B\u5199\u753B\u5E03\uFF0C\u5DF2\u6682\u505C\u7F16\u8F91\u4EE5\u4FDD\u62A4\u539F\u6587\u4EF6\u3002", "This file could not be read as a pen canvas. Editing is paused to protect it.") });
     this.bctx = this.base.getContext("2d");
@@ -2001,10 +2212,11 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     this.refreshToolbar();
   }
   async onClose() {
-    var _a, _b;
+    var _a, _b, _c;
     (_a = this.ro) == null ? void 0 : _a.disconnect();
+    (_b = this.fRO) == null ? void 0 : _b.disconnect();
     if (this.raf) window.cancelAnimationFrame(this.raf);
-    (_b = this.gl) == null ? void 0 : _b.dispose();
+    (_c = this.gl) == null ? void 0 : _c.dispose();
     this.gl = null;
   }
   // ---------- toolbar ----------
@@ -2073,7 +2285,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
   }
   btn(parent, icon, label, onClick) {
     const b2 = parent.createEl("button", { cls: "pc-btn", attr: { "aria-label": label } });
-    (0, import_obsidian2.setIcon)(b2, icon);
+    (0, import_obsidian3.setIcon)(b2, icon);
     b2.addEventListener("click", onClick);
     return b2;
   }
@@ -2096,7 +2308,8 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       ["rect", "square", tr("\u77E9\u5F62", "Rectangle")],
       ["ellipse", "circle", tr("\u692D\u5706", "Ellipse")],
       ["line", "minus", tr("\u76F4\u7EBF", "Line")],
-      ["arrow", "move-up-right", tr("\u7BAD\u5934", "Arrow")]
+      ["arrow", "move-up-right", tr("\u7BAD\u5934", "Arrow")],
+      ["formula", "sigma", tr("\u516C\u5F0F (LaTeX)\uFF1A\u70B9\u753B\u5E03\u653E\u4E00\u4E2A\uFF0C\u70B9\u5DF2\u6709\u516C\u5F0F\u7F16\u8F91", "Formula (LaTeX): tap the canvas to add one, tap a formula to edit it")]
     ];
   }
   buildToolbar(root) {
@@ -2139,7 +2352,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       this.onTap(path, fn);
       keys.appendChild(path);
       const ic = hub.createSpan({ cls: "pc-key-icon" });
-      if (icon) (0, import_obsidian2.setIcon)(ic, icon);
+      if (icon) (0, import_obsidian3.setIcon)(ic, icon);
       this.hubKeys.push({ path, ic, mid, span });
       this.keyIcon.set(path, ic);
       return { path, ic };
@@ -2164,8 +2377,8 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       main.push(k2);
       this.quickBtns.set(t2, k2.path);
     }
-    const shape = key("pc-key-work", tr("\u5F62\u72B6\uFF08\u9009\u4E2D\u65F6\u518D\u70B9\u4E00\u6B21\u6362\u5F62\u72B6\uFF09", "Shapes (tap again while active to pick another shape)"), 90, 36, () => {
-      if (_PenCanvasView.SHAPES.includes(this.tool)) this.setDrawer(true);
+    const shape = key("pc-key-work", tr("\u5F62\u72B6 / \u516C\u5F0F\uFF08\u9009\u4E2D\u65F6\u518D\u70B9\u4E00\u6B21\u6362\u522B\u7684\uFF09", "Shapes / formula (tap again while active to pick another)"), 90, 36, () => {
+      if (_PenCanvasView.DRAWER.includes(this.tool)) this.setDrawer(true);
       else this.setTool(this.plugin.settings.lastShape);
     });
     main.push(shape);
@@ -2175,7 +2388,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       k2.path.classList.add("pc-key-main");
       k2.ic.addClass("pc-key-main-ic");
     }
-    const rest = _PenCanvasView.SHAPES.map((x2) => _PenCanvasView.TOOLS.find(([t2]) => t2 === x2));
+    const rest = _PenCanvasView.DRAWER.map((x2) => _PenCanvasView.TOOLS.find(([t2]) => t2 === x2));
     const step = 180 / rest.length;
     rest.forEach(([t2, icon, label], i2) => {
       const k2 = key("pc-key-work", label, -72 + step * (i2 + 0.5), step, () => {
@@ -2616,7 +2829,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       const acts = el.createDiv({ cls: "pc-more-acts" });
       const act = (icon, text, fn) => {
         const b2 = acts.createEl("button", { cls: "pc-more-act" });
-        (0, import_obsidian2.setIcon)(b2.createSpan(), icon);
+        (0, import_obsidian3.setIcon)(b2.createSpan(), icon);
         b2.createSpan({ text });
         b2.addEventListener("click", fn);
         return b2;
@@ -2865,7 +3078,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
   }
   setSize(px, commit) {
     this.size = Math.max(1, Math.min(30, px));
-    if (commit && this.selected.size) this.mutateSelected((it) => isFillOnly(it) ? it : { ...it, size: this.size });
+    if (commit && this.selected.size) this.mutateSelected((it) => isFillOnly(it) || it.type === "formula" ? it : { ...it, size: this.size });
     this.refreshToolbar();
   }
   setBackground(c2) {
@@ -2883,7 +3096,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
   setTool(t2) {
     if (!_PenCanvasView.TOGGLE_TOOLS.includes(t2)) this.backTool = t2;
     this.tool = t2;
-    if (_PenCanvasView.SHAPES.includes(t2) && this.plugin.settings.lastShape !== t2) {
+    if (_PenCanvasView.DRAWER.includes(t2) && this.plugin.settings.lastShape !== t2) {
       this.plugin.settings.lastShape = t2;
       void this.plugin.saveSettings();
     }
@@ -2923,14 +3136,14 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       (_a = this.keyIcon.get(b2)) == null ? void 0 : _a.toggleClass("is-active", t2 === this.tool);
     }
     if (this.shapeKey) {
-      const on = _PenCanvasView.SHAPES.includes(this.tool), ic = this.keyIcon.get(this.shapeKey);
+      const on = _PenCanvasView.DRAWER.includes(this.tool), ic = this.keyIcon.get(this.shapeKey);
       this.shapeKey.classList.toggle("is-active", on);
       const si = _PenCanvasView.TOOLS.find(([x2]) => x2 === this.plugin.settings.lastShape);
       if (ic && si) {
         ic.toggleClass("is-active", on);
         if (ic.dataset.icon !== si[1]) {
           ic.empty();
-          (0, import_obsidian2.setIcon)(ic, si[1]);
+          (0, import_obsidian3.setIcon)(ic, si[1]);
           ic.dataset.icon = si[1];
         }
       }
@@ -2942,7 +3155,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     const ti = _PenCanvasView.TOOLS.find(([t2]) => t2 === this.tool);
     if (this.coreIcon && ti && this.coreIcon.dataset.icon !== ti[1]) {
       this.coreIcon.empty();
-      (0, import_obsidian2.setIcon)(this.coreIcon, ti[1]);
+      (0, import_obsidian3.setIcon)(this.coreIcon, ti[1]);
       this.coreIcon.dataset.icon = ti[1];
     }
     this.drawRingIfOpen();
@@ -3069,6 +3282,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
   }
   drawSnap() {
     this.renderGL();
+    this.layoutFormulas();
     const sn = this.snap;
     if (!sn || !this.bctx) return;
     const c2 = this.bctx;
@@ -3106,7 +3320,173 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     c2.lineWidth = 1 / this.scale;
     c2.strokeStyle = "#4c8bf5";
     c2.strokeRect(sel.x0, sel.y0, sel.x1 - sel.x0, sel.y1 - sel.y0);
+    if (this.formulasOnlySelected()) {
+      const k2 = _PenCanvasView.HANDLE / this.scale;
+      c2.setLineDash([]);
+      c2.fillStyle = "#4c8bf5";
+      c2.strokeStyle = "#ffffff";
+      c2.beginPath();
+      c2.rect(sel.x1 - k2 / 2, sel.y1 - k2 / 2, k2, k2);
+      c2.fill();
+      c2.stroke();
+    }
     c2.restore();
+  }
+  formulasOnlySelected() {
+    if (!this.selected.size) return false;
+    for (const it of this.doc.items) if (this.selected.has(it.id) && it.type !== "formula") return false;
+    return true;
+  }
+  // ---------- formulas ----------
+  /** Create, update, place and remove the formula elements to match the items and the view. */
+  layoutFormulas() {
+    var _a, _b, _c;
+    const layer = this.fLayer;
+    if (!layer) return;
+    const ready = mathLoaded();
+    const vb = this.viewBBox();
+    const moving = this.moveDx !== 0 || this.moveDy !== 0;
+    const seen = /* @__PURE__ */ new Set();
+    let order = 0;
+    for (const it of this.doc.items) {
+      if (it.type !== "formula") continue;
+      seen.add(it.id);
+      let e2 = this.fEls.get(it.id);
+      if (!e2) {
+        const el2 = layer.createDiv({ cls: "pc-math pc-formula", attr: { "data-id": it.id } });
+        e2 = { el: el2, tex: null, fs: 0, color: "", mw: 0, mh: 0 };
+        this.fEls.set(it.id, e2);
+        (_a = this.fRO) == null ? void 0 : _a.observe(el2);
+      }
+      const el = e2.el;
+      if (layer.children[order] !== el) layer.insertBefore(el, (_b = layer.children[order]) != null ? _b : null);
+      order++;
+      if (e2.tex !== it.tex && (ready || e2.tex === null)) {
+        if (ready) renderTex(el, it.tex);
+        else {
+          el.empty();
+          el.createSpan({ cls: "pc-math-raw", text: it.tex });
+        }
+        e2.tex = ready ? it.tex : "";
+        e2.mw = e2.mh = 0;
+      }
+      if (e2.fs !== it.fontSize) {
+        el.style.fontSize = `${it.fontSize}px`;
+        e2.fs = it.fontSize;
+        e2.mw = e2.mh = 0;
+      }
+      if (e2.color !== it.color) {
+        el.style.color = it.color;
+        e2.color = it.color;
+      }
+      const dx = moving && this.selected.has(it.id) ? this.moveDx : 0, dy = moving && this.selected.has(it.id) ? this.moveDy : 0;
+      const b2 = itemBBox(it);
+      const show = intersects({ x0: b2.x0 + dx, y0: b2.y0 + dy, x1: b2.x1 + dx, y1: b2.y1 + dy }, vb);
+      el.toggleClass("is-hidden", !show);
+      if (show) el.style.transform = `translate(${(this.vx + (it.x + dx) * this.scale).toFixed(2)}px, ${(this.vy + (it.y + dy) * this.scale).toFixed(2)}px) scale(${this.scale})`;
+      if (e2.mw > 0 && (Math.abs(e2.mw - it.w) > 0.5 || Math.abs(e2.mh - it.h) > 0.5)) this.queueSizeFix();
+    }
+    for (const [id, e2] of this.fEls) if (!seen.has(id)) {
+      (_c = this.fRO) == null ? void 0 : _c.unobserve(e2.el);
+      e2.el.remove();
+      this.fEls.delete(id);
+    }
+  }
+  measureFormulas(entries) {
+    let changed = false;
+    for (const en of entries) {
+      const el = en.target, id = el.dataset.id;
+      const e2 = id ? this.fEls.get(id) : void 0;
+      const w2 = en.contentRect.width, h2 = en.contentRect.height;
+      if (!e2 || e2.tex === null || !mathLoaded() || w2 <= 0 || h2 <= 0) continue;
+      e2.mw = round(w2, 2);
+      e2.mh = round(h2, 2);
+      changed = true;
+    }
+    if (changed) this.queueSizeFix();
+  }
+  queueSizeFix() {
+    if (this.sizeFixTimer) return;
+    this.sizeFixTimer = window.setTimeout(() => {
+      this.sizeFixTimer = 0;
+      this.fixFormulaSizes();
+    }, 30);
+  }
+  /**
+   * Store the measured size of each formula in its item (for hit testing, the selection box and fitting). Not an
+   * undoable edit; saved with the next change.
+   */
+  fixFormulaSizes() {
+    if (this.g) {
+      this.queueSizeFix();
+      return;
+    }
+    let any = false;
+    const items = this.doc.items.map((it) => {
+      if (it.type !== "formula") return it;
+      const e2 = this.fEls.get(it.id);
+      if (!e2 || e2.mw <= 0 || e2.tex !== it.tex || e2.fs !== it.fontSize) return it;
+      if (Math.abs(e2.mw - it.w) <= 0.5 && Math.abs(e2.mh - it.h) <= 0.5) return it;
+      any = true;
+      return { ...it, w: e2.mw, h: e2.mh };
+    });
+    if (!any) return;
+    this.doc.items = items;
+    this.scheduleRender();
+  }
+  /** Formula editor for an existing formula, or for a new one with its top-left corner at (x, y). */
+  editFormula(target, x2 = 0, y2 = 0) {
+    var _a;
+    if (this.broken !== null) return;
+    new FormulaModal(this.app, (_a = target == null ? void 0 : target.tex) != null ? _a : "", !target, (tex, per2) => {
+      var _a2, _b;
+      if (this.broken !== null) return;
+      if (target) {
+        const cur = this.doc.items.find((it2) => it2.id === target.id);
+        if (!cur || cur.type !== "formula" || tex === cur.tex) return;
+        if (!tex) {
+          this.selected.delete(cur.id);
+          this.removeItem(cur);
+          return;
+        }
+        this.replaceItem(cur, { ...cur, tex, ...per2 ? { w: round(per2.w * cur.fontSize, 2), h: round(per2.h * cur.fontSize, 2) } : {} });
+        return;
+      }
+      if (!tex) return;
+      const fs = round(24 / this.scale, 2);
+      const it = {
+        type: "formula",
+        id: uid(),
+        color: this.ink,
+        size: 0,
+        fill: null,
+        tex,
+        x: round(x2, 2),
+        y: round(y2, 2),
+        fontSize: fs,
+        w: round(((_a2 = per2 == null ? void 0 : per2.w) != null ? _a2 : Math.max(1, tex.length) * 0.5) * fs, 2),
+        h: round(((_b = per2 == null ? void 0 : per2.h) != null ? _b : 1.2) * fs, 2)
+      };
+      this.commit(it);
+      this.setTool("select");
+      this.selected.clear();
+      this.selected.add(it.id);
+      this.scheduleRender();
+    }).open();
+  }
+  removeItem(old) {
+    this.snapshot();
+    this.doc.items = this.doc.items.filter((it) => it !== old);
+    this.scheduleRender();
+    this.requestSave();
+  }
+  /** Topmost formula at (x, y) within r. */
+  formulaAt(x2, y2, r2) {
+    for (let i2 = this.doc.items.length - 1; i2 >= 0; i2--) {
+      const it = this.doc.items[i2];
+      if (it.type === "formula" && hitItem(it, x2, y2, r2)) return it;
+    }
+    return null;
   }
   layer() {
     const cv = createEl("canvas");
@@ -3122,6 +3502,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     const c2 = this.bctx;
     const moving = this.moveDx !== 0 || this.moveDy !== 0;
     this.renderGL();
+    this.layoutFormulas();
     if (!moving) this.moveLayers = null;
     else if (this.moveLayers || this.lastRenderMs >= SLOW_MS) {
       if (!this.moveLayers || this.moveLayers.scale !== this.scale || this.moveLayers.vx !== this.vx || this.moveLayers.vy !== this.vy) {
@@ -3201,7 +3582,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
   }
   copySelected() {
     if (!this.selected.size) {
-      new import_obsidian2.Notice(tr("\u5148\u9009\u4E2D\u8981\u590D\u5236\u7684\u5185\u5BB9", "Select something to copy first"));
+      new import_obsidian3.Notice(tr("\u5148\u9009\u4E2D\u8981\u590D\u5236\u7684\u5185\u5BB9", "Select something to copy first"));
       return;
     }
     clipboard = this.doc.items.filter((it) => this.selected.has(it.id)).map((it) => JSON.parse(JSON.stringify(it)));
@@ -3210,7 +3591,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
   /** Paste the copied items, offset a little more each time; centred in the view when the originals are off screen. */
   paste() {
     if (!clipboard.length) {
-      new import_obsidian2.Notice(tr("\u8FD8\u6CA1\u6709\u590D\u5236\u5185\u5BB9", "Nothing has been copied yet"));
+      new import_obsidian3.Notice(tr("\u8FD8\u6CA1\u6709\u590D\u5236\u5185\u5BB9", "Nothing has been copied yet"));
       return;
     }
     if (this.broken !== null) return;
@@ -3264,7 +3645,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     return Math.pow(p2, this.plugin.settings.pressureGamma);
   }
   startTool(e2, tool) {
-    var _a;
+    var _a, _b;
     const st = this.plugin.settings;
     if (tool === "pen") {
       const g2 = this.newGesture(e2, "stroke");
@@ -3294,9 +3675,22 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     } else if (tool === "fill") {
       const [x2, y2] = this.toWorld(e2);
       this.bucket(x2, y2);
+    } else if (tool === "formula") {
+      const g2 = this.newGesture(e2, "formula");
+      g2.hitId = (_a = this.formulaAt(g2.sx, g2.sy, 8 / this.scale)) == null ? void 0 : _a.id;
+      this.g = g2;
     } else if (tool === "select") {
       const [x2, y2] = this.toWorld(e2);
       const sb = this.selectionBBox();
+      if (sb && this.formulasOnlySelected() && Math.hypot(x2 - sb.x1, y2 - sb.y1) * this.scale <= _PenCanvasView.HANDLE) {
+        const gb = this.selectionGeomBBox();
+        const g2 = this.newGesture(e2, "scale");
+        this.snapshot();
+        g2.orig = this.doc.items;
+        g2.anchor = [gb.x0, gb.y0, gb.x1, gb.y1];
+        this.g = g2;
+        return;
+      }
       const r2 = 8 / this.scale;
       let hit = null;
       for (let i2 = this.doc.items.length - 1; i2 >= 0; i2--) {
@@ -3321,7 +3715,8 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       const inSel = sb && x2 >= sb.x0 && x2 <= sb.x1 && y2 >= sb.y0 && y2 <= sb.y1;
       if (hit || inSel) {
         const g2 = this.newGesture(e2, "move");
-        g2.sel0 = (_a = this.selectionGeomBBox()) != null ? _a : void 0;
+        g2.hitId = hit == null ? void 0 : hit.id;
+        g2.sel0 = (_b = this.selectionGeomBBox()) != null ? _b : void 0;
         this.buildSnap(g2, this.selected);
         this.g = g2;
       } else {
@@ -3346,8 +3741,22 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       this.moveDx = this.moveDy = 0;
       this.scheduleRender();
     }
+    if (g2.kind === "scale" && g2.orig) {
+      if (this.doc.items !== g2.orig) {
+        this.doc.items = g2.orig;
+        this.scheduleRender();
+      }
+      this.undoStack.pop();
+    }
     if (g2.kind === "erase" && g2.snapped) this.requestSave();
     this.clearCtx(this.lctx);
+  }
+  /**
+   * Run fn after the current pointer sequence: a modal opened on pointer-up could otherwise catch the click that
+   * follows and close itself.
+   */
+  later(fn) {
+    window.setTimeout(fn, 60);
   }
   commit(it) {
     this.snapshot();
@@ -3431,7 +3840,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
     if (res.kind === "wall") return;
     if (res.kind === "open" || !res.rings.length) {
       if (best) this.replaceItem(best, this.withFillStyle({ ...best, fill: ink }));
-      else new import_obsidian2.Notice(tr("\u8FD9\u91CC\u4E0D\u662F\u5C01\u95ED\u533A\u57DF\uFF08\u6216\u8005\u533A\u57DF\u8D85\u51FA\u4E86\u5F53\u524D\u5C4F\u5E55\uFF09", "This is not a closed area (or it extends past the screen)"));
+      else new import_obsidian3.Notice(tr("\u8FD9\u91CC\u4E0D\u662F\u5C01\u95ED\u533A\u57DF\uFF08\u6216\u8005\u533A\u57DF\u8D85\u51FA\u4E86\u5F53\u524D\u5C4F\u5E55\uFF09", "This is not a closed area (or it extends past the screen)"));
       return;
     }
     if (best && res.rings.length === 1 && Math.abs(res.area - bestA) / bestA < 0.12) {
@@ -3653,6 +4062,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
         `desynchronized: requested=${this.diag.desyncRequested}, getContextAttributes reports=${String(this.diag.desyncGranted)}`
       ),
       tr(`WebGL \u586B\u5145\uFF1A${this.diag.glFill ? "\u5F00" : "\u5173/\u4E0D\u53EF\u7528"}`, `WebGL fills: ${this.diag.glFill ? "on" : "off / unavailable"}`),
+      `MathJax: ${this.diag.math ? tr("\u5DF2\u52A0\u8F7D", "loaded") : tr("\u672A\u52A0\u8F7D", "not loaded")}`,
       `getCoalescedEvents: ${typeof proto.getCoalescedEvents === "function" ? tr("\u652F\u6301", "supported") : tr("\u4E0D\u652F\u6301", "not supported")}`,
       `getPredictedEvents: ${typeof proto.getPredictedEvents === "function" ? tr("\u652F\u6301", "supported") : tr("\u4E0D\u652F\u6301", "not supported")}`,
       tr(`\u89C1\u5230\u7684\u8F93\u5165\u7C7B\u578B\uFF1A${[...this.diag.types].join(", ") || "\uFF08\u8FD8\u6CA1\u6709\uFF09"}`, `Input types seen: ${[...this.diag.types].join(", ") || "(none yet)"}`),
@@ -3660,9 +4070,9 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
       tr("\u5706\u76D8\u6700\u8FD1\u7684\u6307\u9488\u4E8B\u4EF6\uFF1A", "Recent pointer events on the disc:"),
       ...this.hubEvents.length ? this.hubEvents.map((x2) => "  " + x2) : [tr("  \uFF08\u8FD8\u6CA1\u6709\uFF09", "  (none yet)")],
       `devicePixelRatio: ${window.devicePixelRatio}`,
-      `Platform: ${["isDesktopApp", "isMobileApp", "isAndroidApp", "isIosApp", "isTablet", "isPhone"].filter((k2) => import_obsidian2.Platform[k2]).join(", ")}`
+      `Platform: ${["isDesktopApp", "isMobileApp", "isAndroidApp", "isIosApp", "isTablet", "isPhone"].filter((k2) => import_obsidian3.Platform[k2]).join(", ")}`
     ];
-    const m2 = new import_obsidian2.Modal(this.app);
+    const m2 = new import_obsidian3.Modal(this.app);
     m2.titleEl.setText(tr("\u624B\u5199\u8F93\u5165\u8BCA\u65AD", "Pen input diagnostics"));
     const pre = m2.contentEl.createEl("pre", { cls: "pc-diag" });
     pre.setText(lines.join("\n"));
@@ -3678,7 +4088,8 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian2.TextFileView 
 _PenCanvasView.HUB = { R: 123, core: 33, r0: 38.5, r1: 89, slideR: 107 };
 // tool to return to when a toggle key is tapped again
 _PenCanvasView.TOGGLE_TOOLS = ["select", "eraser", "hand"];
-_PenCanvasView.SHAPES = ["rect", "ellipse", "line", "arrow"];
+/** The shape drawer: the shapes and the formula tool. */
+_PenCanvasView.DRAWER = ["rect", "ellipse", "line", "arrow", "formula"];
 /**
  * Both sliders sit on the outer ring beside the work zone (Rino: the helper side invites mis-touches):
  * size on the upper half (grows downwards), opacity on the lower half (grows upwards). They fill the work side
@@ -3694,6 +4105,8 @@ _PenCanvasView.ringTextSeq = 0;
  * edges (right-hand frame; the helper zone spans 108-252 deg). Top: drag handle. Bottom: settings ("···").
  */
 _PenCanvasView.GRIPS = { top: [216, 252], bottom: [108, 144] };
+/** Size of the formula resize handle in screen px. */
+_PenCanvasView.HANDLE = 14;
 var PenCanvasView = _PenCanvasView;
 function drawFillIcon(c2, st, color) {
   c2.fillStyle = c2.strokeStyle = color;
@@ -3735,7 +4148,7 @@ function drawFillIcon(c2, st, color) {
 
 // src/main.ts
 var newLabel = () => tr("\u65B0\u5EFA\u624B\u5199\u753B\u5E03", "New pen canvas");
-var PenCanvasPlugin = class extends import_obsidian3.Plugin {
+var PenCanvasPlugin = class extends import_obsidian4.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULT_SETTINGS };
@@ -3763,7 +4176,7 @@ var PenCanvasPlugin = class extends import_obsidian3.Plugin {
     });
     this.registerEvent(this.app.workspace.on("file-menu", (menu, file, source) => {
       try {
-        const folder = file instanceof import_obsidian3.TFolder ? file : file.parent;
+        const folder = file instanceof import_obsidian4.TFolder ? file : file.parent;
         if (!folder) return;
         menu.addItem((item) => item.setTitle(newLabel()).setIcon("pen-tool").onClick(() => {
           void this.createCanvas(folder);
@@ -3781,8 +4194,8 @@ var PenCanvasPlugin = class extends import_obsidian3.Plugin {
     const dir = parent.isRoot() ? "" : parent.path + "/";
     const base = tr("\u624B\u5199\u753B\u5E03", "Pen canvas");
     let i2 = 0;
-    while (this.app.vault.getAbstractFileByPath((0, import_obsidian3.normalizePath)(`${dir}${base}${i2 ? " " + i2 : ""}.${EXT}`))) i2++;
-    const path = (0, import_obsidian3.normalizePath)(`${dir}${base}${i2 ? " " + i2 : ""}.${EXT}`);
+    while (this.app.vault.getAbstractFileByPath((0, import_obsidian4.normalizePath)(`${dir}${base}${i2 ? " " + i2 : ""}.${EXT}`))) i2++;
+    const path = (0, import_obsidian4.normalizePath)(`${dir}${base}${i2 ? " " + i2 : ""}.${EXT}`);
     const file = await this.app.vault.create(path, serialize(emptyDoc(this.newBackground())));
     await this.app.workspace.getLeaf(true).openFile(file);
   }
@@ -3827,7 +4240,7 @@ var noteName = () => tr("\u7B14\u8FF9\u53C2\u6570\u53EA\u5F71\u54CD\u4E4B\u540E\
 var noteDesc = () => tr("\u65E7\u7B14\u753B\u6309\u5404\u81EA\u4FDD\u5B58\u7684\u53C2\u6570\u6E32\u67D3\uFF0C\u6240\u4EE5\u5728\u7535\u8111\u548C\u5E73\u677F\u4E0A\u770B\u8D77\u6765\u4E00\u81F4\u3002", "Existing strokes keep the settings they were drawn with, so they look the same on every device.");
 var bgName = () => tr("\u65B0\u753B\u5E03\u9ED8\u8BA4\u80CC\u666F\u8272", "Default background for new canvases");
 var bgDesc = () => tr("\u9ED8\u8BA4\u8DDF\u968F\u4E3B\u9898\uFF08\u6697\u8272\u4E3B\u9898\u9ED1\u5E95\u3001\u4EAE\u8272\u4E3B\u9898\u767D\u5E95\uFF09\uFF1B\u5728\u753B\u5E03\u91CC\u9009\u8FC7\u80CC\u666F\u8272\u540E\u4F1A\u8BB0\u4F4F\u4E0A\u6B21\u7684\u9009\u62E9\u3002", "Follows the theme by default (dark theme: black, light theme: white). Once you pick a background in a canvas, that choice is remembered.");
-var PenCanvasSettingTab = class extends import_obsidian3.PluginSettingTab {
+var PenCanvasSettingTab = class extends import_obsidian4.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.plugin = plugin;
@@ -3889,12 +4302,12 @@ var PenCanvasSettingTab = class extends import_obsidian3.PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     const s2 = this.plugin.settings;
-    new import_obsidian3.Setting(containerEl).setName(langName()).setDesc(langDesc()).addDropdown((d2) => d2.addOptions(langOptions()).setValue(this.plugin.settings.lang).onChange((v2) => {
+    new import_obsidian4.Setting(containerEl).setName(langName()).setDesc(langDesc()).addDropdown((d2) => d2.addOptions(langOptions()).setValue(this.plugin.settings.lang).onChange((v2) => {
       if (this.apply("lang", v2)) this.build();
     }));
-    new import_obsidian3.Setting(containerEl).setName(noteName()).setDesc(noteDesc());
+    new import_obsidian4.Setting(containerEl).setName(noteName()).setDesc(noteDesc());
     for (const r2 of rows()) {
-      const row = new import_obsidian3.Setting(containerEl).setName(r2.name);
+      const row = new import_obsidian4.Setting(containerEl).setName(r2.name);
       if (r2.desc) row.setDesc(r2.desc);
       const sl = r2.slider;
       if (sl) row.addSlider((c2) => c2.setLimits(sl[0], sl[1], sl[2]).setValue(s2[r2.key]).onChange((v2) => {
@@ -3904,6 +4317,6 @@ var PenCanvasSettingTab = class extends import_obsidian3.PluginSettingTab {
         this.apply(r2.key, v2);
       }));
     }
-    this.background(new import_obsidian3.Setting(containerEl).setName(bgName()).setDesc(bgDesc()));
+    this.background(new import_obsidian4.Setting(containerEl).setName(bgName()).setDesc(bgDesc()));
   }
 };

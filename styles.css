@@ -128,3 +128,18 @@
 
 /* No grey/blue flash on tap (mobile WebView). */
 .pc-hub, .pc-hub *, .pc-popover, .pc-popover *, .pc-fill-panel, .pc-fill-panel *, .pc-picker, .pc-picker * { -webkit-tap-highlight-color: transparent; }
+
+/* LaTeX formulas: Obsidian's MathJax output as DOM elements over the base canvas, placed with a CSS transform. */
+.pc-formulas { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.pc-math { width: max-content; white-space: nowrap; line-height: normal; }
+.pc-formula { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; -webkit-user-select: none; }
+.pc-formula.is-hidden { display: none; }
+/* MathJax centres display math in a full-width block with margins: shrink it to the formula itself. */
+.pc-formulas .pc-math mjx-container[display], .pc-formula-preview .pc-math mjx-container[display] { display: inline-block; margin: 0; text-align: left; overflow: visible; min-width: 0; }
+.pc-math-raw { font-family: var(--font-monospace); font-size: 0.6em; opacity: 0.7; }
+.pc-formula-modal .pc-formula-input { width: 100%; min-height: 5em; font-family: var(--font-monospace); font-size: var(--font-ui-medium); resize: vertical; }
+.pc-formula-snippets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.pc-formula-snippets .pc-formula-snippet { min-width: 40px; height: 34px; padding: 0 8px; font-size: 15px; }
+.pc-formula-preview { min-height: 64px; max-height: 40vh; overflow: auto; padding: 12px; border: 1px solid var(--background-modifier-border); border-radius: 8px; display: flex; align-items: center; justify-content: safe center; }
+.pc-formula-empty { color: var(--text-faint); font-size: var(--font-ui-small); }
+.pc-formula-hint { margin-top: 8px; color: var(--text-muted); font-size: var(--font-ui-smaller); }

@@ -46,7 +46,30 @@ export interface PolygonItem {
 	holes?: [number, number][][]; // extra rings, filled with even-odd rule
 }
 
-export type Item = StrokeItem | ShapeItem | PolygonItem;
+/**
+ * A LaTeX formula. The source is stored as text, so it stays editable (double-tap with the select tool). It is drawn
+ * by Obsidian's MathJax as a DOM element over the canvas; w/h are its measured size in world units, kept for hit
+ * testing, selection and fitting without a renderer.
+ */
+export interface FormulaItem {
+	type: 'formula';
+	id: string;
+	color: string;
+	size: number; // unused (0), present so code shared by all items keeps working
+	fill: string | null; // always null: a formula has no fill
+	fillStyle?: FillStyle;
+	fillDensity?: number;
+	tex: string;
+	x: number; // top-left corner (world)
+	y: number;
+	fontSize: number; // world units
+	w: number;
+	h: number;
+}
+
+export type Item = StrokeItem | ShapeItem | PolygonItem | FormulaItem;
+/** Drawer entries: the shapes plus the formula tool. */
+export type DrawerKind = ShapeKind | 'formula';
 
 export type FillStyle = 'solid' | 'hatch' | 'cross' | 'dots' | 'stipple';
 export const fillStyles = (): [FillStyle, string][] => [
@@ -78,7 +101,7 @@ export interface PenSettings {
 	hubX: number; // menu disc position as a fraction of the free space
 	hubY: number;
 	recentColors: string[]; // last custom colours, newest first (max 3), shown in the fan's custom column
-	lastShape: ShapeKind; // shown on the hub's shape key
+	lastShape: DrawerKind; // shown on the hub's shape key
 	eraserSize: number; // eraser diameter in screen px (6-100)
 	lang: Lang; // interface language: auto follows Obsidian
 }
