@@ -1,4 +1,4 @@
-import { App, Modal, finishRenderMath, loadMathJax, renderMath } from 'obsidian';
+import { finishRenderMath, loadMathJax, renderMath } from 'obsidian';
 import { tr } from './i18n';
 
 let mathJax: Promise<boolean> | null = null;
@@ -34,9 +34,8 @@ export function renderTex(el: HTMLElement, tex: string): boolean {
 	}
 }
 
-/** Size of the rendered formula per 1 px of font size (the preview renders at PREVIEW_PX). */
+/** Size of the rendered formula per 1 px of font size. */
 export interface PerFont { w: number; h: number }
-const PREVIEW_PX = 24;
 
 /** [button label, text to insert]; the cursor goes into the first {} (or between two spaces). */
 const SNIPPETS: [string, string][] = [
@@ -47,64 +46,45 @@ const SNIPPETS: [string, string][] = [
 ];
 
 /**
- * Formula editor: LaTeX source, insert buttons and a live preview. "Done", Ctrl/Cmd+Enter, Escape and a tap outside
- * all keep the text (nothing typed is lost by a stray tap on the tablet); only "Cancel" throws the changes away.
+ * Inline formula editor: a small panel beside the formula on the canvas with the LaTeX source and insert buttons.
+ * The canvas shows the live result in place. "Done", Ctrl/Cmd+Enter, Escape and a tap on the canvas keep the text;
+ * only "Cancel" throws the changes away.
  */
-export class FormulaModal extends Modal {
-	private input!: HTMLTextAreaElement;
-	private preview!: HTMLElement;
-	private box!: HTMLElement;
+export class FormulaEditor {
+	readonly el: HTMLElement;
+	readonly input: HTMLTextAreaElement;
 	private timer = 0;
-	private cancelled = false;
-	private done = false;
 
-	constructor(app: App, private tex: string, private isNew: boolean, private onDone: (tex: string, per: PerFont | null) => void) {
-		super(app);
-	}
-
-	onOpen(): void {
-		this.modalEl.addClass('pc-formula-modal');
-		this.titleEl.setText(this.isNew ? tr('插入公式 (LaTeX)', 'Insert formula (LaTeX)') : tr('编辑公式 (LaTeX)', 'Edit formula (LaTeX)'));
-		const c = this.contentEl;
-		this.input = c.createEl('textarea', { cls: 'pc-formula-input', attr: { rows: '3', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', placeholder: 'e.g. \\frac{a}{b} = \\sqrt{x^2 + 1}' } });
-		this.input.value = this.tex;
+	constructor(parent: HTMLElement, tex: string, private onInput: (tex: string) => void, onDone: () => void, onCancel: () => void) {
+		const el = parent.createDiv({ cls: 'pc-formula-panel' });
+		this.el = el;
+		this.input = el.createEl('textarea', { cls: 'pc-formula-input', attr: { rows: '2', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', placeholder: 'LaTeX, e.g. \\frac{a}{b}' } });
+		this.input.value = tex;
 		this.input.addEventListener('input', () => this.schedule());
 		this.input.addEventListener('keydown', (e) => {
-			if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); this.close(); }
+			if ((e.key === 'Enter' && (e.ctrlKey || e.metaKey)) || e.key === 'Escape') { e.preventDefault(); onDone(); }
+			e.stopPropagation();
 		});
-		const bar = c.createDiv({ cls: 'pc-formula-snippets' });
+		const bar = el.createDiv({ cls: 'pc-formula-snippets' });
 		for (const [label, text] of SNIPPETS) {
 			const b = bar.createEl('button', { cls: 'pc-formula-snippet', text: label, attr: { 'aria-label': text.trim() } });
 			b.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the focus (and the soft keyboard) in the text box
 			b.addEventListener('click', () => this.insert(text));
 		}
-		this.preview = c.createDiv({ cls: 'pc-formula-preview' });
-		this.box = this.preview.createDiv({ cls: 'pc-math' });
-		this.box.style.fontSize = `${PREVIEW_PX}px`;
-		const acts = c.createDiv({ cls: 'modal-button-container' });
-		acts.createEl('button', { text: tr('取消', 'Cancel') }).addEventListener('click', () => { this.cancelled = true; this.close(); });
-		acts.createEl('button', { cls: 'mod-cta', text: tr('完成', 'Done') }).addEventListener('click', () => this.close());
-		c.createDiv({ cls: 'pc-formula-hint', text: tr('Ctrl/⌘+Enter 完成。点外面或按 Esc 也会保留修改，只有“取消”会放弃。清空内容并完成 = 删除公式。', 'Ctrl/⌘+Enter to finish. Tapping outside or Esc also keeps your changes; only Cancel discards them. Clear the text and finish to delete the formula.') });
-		this.update();
-		window.setTimeout(() => { this.input.focus(); this.input.setSelectionRange(this.input.value.length, this.input.value.length); }, 50);
+		const acts = el.createDiv({ cls: 'pc-formula-acts' });
+		acts.createSpan({ cls: 'pc-formula-hint', text: tr('点画布或 Ctrl+Enter 完成', 'Tap the canvas or Ctrl+Enter to finish') });
+		const cancel = acts.createEl('button', { text: tr('取消', 'Cancel') });
+		cancel.addEventListener('pointerdown', (e) => e.preventDefault());
+		cancel.addEventListener('click', onCancel);
+		const done = acts.createEl('button', { cls: 'mod-cta', text: tr('完成', 'Done') });
+		done.addEventListener('pointerdown', (e) => e.preventDefault());
+		done.addEventListener('click', onDone);
+		window.setTimeout(() => { this.input.focus(); this.input.setSelectionRange(this.input.value.length, this.input.value.length); }, 30);
 	}
 
-	onClose(): void {
-		window.clearTimeout(this.timer);
-		if (this.cancelled || this.done) return;
-		this.done = true;
-		const tex = this.input.value.trim();
-		// Size of the formula per px of font size, from the preview (rendered now, a pending update may be stale).
-		// The canvas starts with it until it has measured its own copy.
-		let per: PerFont | null = null;
-		if (tex && loaded) {
-			renderTex(this.box, tex);
-			const r = this.box.getBoundingClientRect();
-			if (r.width > 0 && r.height > 0) per = { w: r.width / PREVIEW_PX, h: r.height / PREVIEW_PX };
-		}
-		this.onDone(tex, per);
-		this.contentEl.empty();
-	}
+	get value(): string { return this.input.value.trim(); }
+
+	destroy(): void { window.clearTimeout(this.timer); this.el.remove(); }
 
 	private insert(text: string): void {
 		const t = this.input, a = t.selectionStart ?? t.value.length, b = t.selectionEnd ?? a;
@@ -118,16 +98,6 @@ export class FormulaModal extends Modal {
 
 	private schedule(): void {
 		window.clearTimeout(this.timer);
-		this.timer = window.setTimeout(() => this.update(), 120);
-	}
-
-	private update(): void {
-		const tex = this.input.value.trim();
-		if (!tex) { this.box.empty(); this.box.createSpan({ cls: 'pc-formula-empty', text: tr('（预览）', '(preview)') }); return; }
-		void mathReady().then((ok) => {
-			if (this.input.value.trim() !== tex) return; // typed on meanwhile
-			if (!ok) { this.box.setText(tr('MathJax 无法加载，只能保存源码。', 'MathJax could not be loaded; only the source is saved.')); return; }
-			renderTex(this.box, tex);
-		});
+		this.timer = window.setTimeout(() => this.onInput(this.value), 120);
 	}
 }

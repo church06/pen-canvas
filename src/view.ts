@@ -6,7 +6,7 @@ import type PenCanvasPlugin from './main';
 import { tr } from './i18n';
 import { ColorPicker, PickerOptions, dragArea } from './picker';
 import { CanvasDoc, DrawerKind, fillStyles, FillStyle, FormulaItem, Item, Pt, ShapeItem, StrokeItem } from './types';
-import { FormulaModal, PerFont, mathLoaded, mathReady, renderTex } from './formula';
+import { FormulaEditor, PerFont, mathLoaded, mathReady, renderTex } from './formula';
 import {
 	BBox, closedOutline, drawFill, fillTouchesCircle, drawItem, drawLine, drawShape, emptyDoc, hitItem, isFillOnly, pointInPoly, polygonArea, intersects, itemBBox, itemGeomBBox, itemTouchesBox, parseDoc, round, serialize,
 	scaleFormula, strokeOutlinePath, translateItem, uid,
@@ -33,6 +33,12 @@ const FAN_COLUMNS: string[][] = [
 		.map((c) => [mixHex(c, '#000000', 0.35), c, mixHex(c, '#ffffff', 0.4), mixHex(c, '#ffffff', 0.7)]),
 	['custom'],
 ];
+
+/** A text field has the focus (formula editor, number inputs): its keys are not canvas shortcuts. */
+function typing(): boolean {
+	const a = activeDocument.activeElement;
+	return !!a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT' || (a as HTMLElement).isContentEditable);
+}
 
 /** A full render slower than this (ms) switches pan/zoom/drag to bitmap previews. */
 const SLOW_MS = 10;
@@ -146,15 +152,15 @@ export class PenCanvasView extends TextFileView {
 		// Default ink follows the theme: white on dark, black on light.
 		this.color = activeDocument.body.classList.contains('theme-dark') ? '#ffffff' : '#1e1e1e';
 		this.scope = new Scope(this.app.scope);
-		this.scope.register(['Mod'], 'z', () => { this.undo(); return false; });
-		this.scope.register(['Mod', 'Shift'], 'z', () => { this.redo(); return false; });
-		this.scope.register(['Mod'], 'y', () => { this.redo(); return false; });
-		this.scope.register(['Mod'], 'c', () => { if (!this.selected.size) return true; this.copySelected(); return false; });
-		this.scope.register(['Mod'], 'x', () => { if (!this.selected.size) return true; this.copySelected(); this.deleteSelected(); return false; });
-		this.scope.register(['Mod'], 'v', () => { if (!clipboard.length) return true; this.paste(); return false; });
-		this.scope.register(['Mod'], 'd', () => { if (!this.selected.size) return true; this.copySelected(); this.paste(); return false; });
-		this.scope.register([], 'Delete', () => { this.deleteSelected(); return false; });
-		this.scope.register([], 'Backspace', () => { this.deleteSelected(); return false; });
+		this.scope.register(['Mod'], 'z', () => { if (typing()) return true; this.undo(); return false; });
+		this.scope.register(['Mod', 'Shift'], 'z', () => { if (typing()) return true; this.redo(); return false; });
+		this.scope.register(['Mod'], 'y', () => { if (typing()) return true; this.redo(); return false; });
+		this.scope.register(['Mod'], 'c', () => { if (typing()) return true; if (!this.selected.size) return true; this.copySelected(); return false; });
+		this.scope.register(['Mod'], 'x', () => { if (typing()) return true; if (!this.selected.size) return true; this.copySelected(); this.deleteSelected(); return false; });
+		this.scope.register(['Mod'], 'v', () => { if (typing()) return true; if (!clipboard.length) return true; this.paste(); return false; });
+		this.scope.register(['Mod'], 'd', () => { if (typing()) return true; if (!this.selected.size) return true; this.copySelected(); this.paste(); return false; });
+		this.scope.register([], 'Delete', () => { if (typing()) return true; this.deleteSelected(); return false; });
+		this.scope.register([], 'Backspace', () => { if (typing()) return true; this.deleteSelected(); return false; });
 	}
 
 	getViewType(): string { return VIEW_TYPE; }
@@ -248,6 +254,7 @@ export class PenCanvasView extends TextFileView {
 
 	async onClose(): Promise<void> {
 		this.ro?.disconnect();
+		this.finishEdit(true);
 		this.fRO?.disconnect();
 		if (this.raf) window.cancelAnimationFrame(this.raf);
 		this.gl?.dispose();
@@ -1129,6 +1136,7 @@ export class PenCanvasView extends TextFileView {
 	}
 
 	private setTool(t: Tool): void {
+		if (this.fEdit) this.finishEdit(true);
 		if (!PenCanvasView.TOGGLE_TOOLS.includes(t)) this.backTool = t;
 		this.tool = t;
 		if ((PenCanvasView.DRAWER as Tool[]).includes(t) && this.plugin.settings.lastShape !== t) {
@@ -1366,12 +1374,13 @@ export class PenCanvasView extends TextFileView {
 			const dx = moving && this.selected.has(it.id) ? this.moveDx : 0, dy = moving && this.selected.has(it.id) ? this.moveDy : 0;
 			const b = itemBBox(it);
 			const show = intersects({ x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy }, vb);
-			el.toggleClass('is-hidden', !show);
+			el.toggleClass('is-hidden', !show || this.fEdit?.target?.id === it.id); // the one being edited shows as the live preview
 			if (show) el.style.transform = `translate(${(this.vx + (it.x + dx) * this.scale).toFixed(2)}px, ${(this.vy + (it.y + dy) * this.scale).toFixed(2)}px) scale(${this.scale})`;
 			// Measured size differs from the stored one (new formula, fonts loaded, another device): adopt it.
 			if (e.mw > 0 && (Math.abs(e.mw - it.w) > 0.5 || Math.abs(e.mh - it.h) > 0.5)) this.queueSizeFix();
 		}
 		for (const [id, e] of this.fEls) if (!seen.has(id)) { this.fRO?.unobserve(e.el); e.el.remove(); this.fEls.delete(id); }
+		this.layoutEdit();
 	}
 
 	private measureFormulas(entries: ResizeObserverEntry[]): void {
@@ -1413,32 +1422,112 @@ export class PenCanvasView extends TextFileView {
 		this.scheduleRender();
 	}
 
-	/** Formula editor for an existing formula, or for a new one with its top-left corner at (x, y). */
-	private editFormula(target: FormulaItem | null, x = 0, y = 0): void {
-		if (this.broken !== null) return;
-		new FormulaModal(this.app, target?.tex ?? '', !target, (tex: string, per: PerFont | null) => {
-			if (this.broken !== null) return;
-			if (target) {
-				const cur = this.doc.items.find((it) => it.id === target.id);
-				if (!cur || cur.type !== 'formula' || tex === cur.tex) return;
-				if (!tex) { this.selected.delete(cur.id); this.removeItem(cur); return; }
-				this.replaceItem(cur, { ...cur, tex, ...(per ? { w: round(per.w * cur.fontSize, 2), h: round(per.h * cur.fontSize, 2) } : {}) });
-				return;
-			}
-			if (!tex) return;
-			// Readable at the current zoom: 24 px on screen.
-			const fs = round(24 / this.scale, 2);
-			const it: FormulaItem = {
-				type: 'formula', id: uid(), color: this.ink, size: 0, fill: null, tex, x: round(x, 2), y: round(y, 2), fontSize: fs,
-				w: round((per?.w ?? Math.max(1, tex.length) * 0.5) * fs, 2), h: round((per?.h ?? 1.2) * fs, 2),
-			};
-			this.commit(it);
-			// Select it, so it can be moved or resized right away; tapping the select key again returns to the formula tool.
-			this.setTool('select');
-			this.selected.clear();
-			this.selected.add(it.id);
-			this.scheduleRender();
-		}).open();
+	/**
+	 * Formula being edited in place: the panel with the source, the live result on the canvas (preview) and, for a
+	 * formula drawn as a box, the box (the formula is fitted into it while typing).
+	 */
+	private fEdit: {
+		target: FormulaItem | null; x: number; y: number; box: BBox | null; fs: number; per: PerFont | null; tex: string;
+		ed: FormulaEditor; prev: HTMLElement; frame: HTMLElement | null; ro: ResizeObserver;
+	} | null = null;
+
+	/**
+	 * Edit a formula in place: an existing one, or a new one with its top-left corner at (x, y). With a box (dragged
+	 * with the formula tool, like a text box) the new formula is scaled to fit inside it.
+	 */
+	private editFormula(target: FormulaItem | null, x = 0, y = 0, box: BBox | null = null): void {
+		if (this.broken !== null || !this.fLayer) return;
+		if (this.fEdit) this.finishEdit(true);
+		const layer = this.fLayer;
+		const prev = layer.createDiv({ cls: 'pc-math pc-formula pc-formula-live' });
+		const frame = box ? layer.createDiv({ cls: 'pc-formula-frame' }) : null;
+		const fs = target ? target.fontSize : box ? (box.y1 - box.y0) / 1.25 : round(24 / this.scale, 2);
+		const ed = new FormulaEditor(this.contentEl, target?.tex ?? '', (tex) => this.previewFormula(tex), () => this.finishEdit(true), () => this.finishEdit(false));
+		this.shield(ed.el);
+		const ro = new ResizeObserver((es) => {
+			const f = this.fEdit, r = es[es.length - 1]?.contentRect;
+			if (!f || !r || r.width <= 0 || r.height <= 0 || !f.tex) return;
+			f.per = { w: r.width / f.fs, h: r.height / f.fs };
+			if (!f.box) return;
+			// Largest size that fits the box, but no taller than one line filling its height.
+			const bw = f.box.x1 - f.box.x0, bh = f.box.y1 - f.box.y0;
+			const fit = Math.min(bh / 1.25, bw / f.per.w, bh / f.per.h);
+			if (Math.abs(fit - f.fs) / f.fs > 0.01) { f.fs = fit; this.layoutFormulas(); }
+		});
+		ro.observe(prev);
+		this.fEdit = { target, x: target?.x ?? x, y: target?.y ?? y, box, fs, per: null, tex: '', ed, prev, frame, ro };
+		this.selected.clear();
+		this.previewFormula(target?.tex ?? '');
+		this.scheduleRender();
+	}
+
+	private previewFormula(tex: string): void {
+		const f = this.fEdit;
+		if (!f) return;
+		f.tex = tex;
+		if (!tex) { f.prev.empty(); f.per = null; if (f.box) f.fs = (f.box.y1 - f.box.y0) / 1.25; }
+		else if (mathLoaded()) renderTex(f.prev, tex);
+		else { f.prev.empty(); f.prev.createSpan({ cls: 'pc-math-raw', text: tex }); }
+		this.layoutFormulas();
+	}
+
+	/** Place the live formula, its box and the editor panel (below the formula, or above when there is no room). */
+	private layoutEdit(): void {
+		const f = this.fEdit;
+		if (!f) return;
+		const color = f.target?.color ?? this.ink;
+		f.prev.style.color = color;
+		f.prev.style.fontSize = `${f.fs}px`;
+		f.prev.style.transform = `translate(${(this.vx + f.x * this.scale).toFixed(2)}px, ${(this.vy + f.y * this.scale).toFixed(2)}px) scale(${this.scale})`;
+		const w = f.per && f.tex ? f.per.w * f.fs : 0, h = f.per && f.tex ? f.per.h * f.fs : f.fs * 1.25;
+		const b = f.box ?? { x0: f.x, y0: f.y, x1: f.x + w, y1: f.y + h };
+		if (f.frame) {
+			Object.assign(f.frame.style, {
+				left: `${this.vx + b.x0 * this.scale}px`, top: `${this.vy + b.y0 * this.scale}px`,
+				width: `${(b.x1 - b.x0) * this.scale}px`, height: `${(b.y1 - b.y0) * this.scale}px`,
+			});
+		}
+		const root = this.contentEl.getBoundingClientRect(), st = this.stage.getBoundingClientRect(), p = f.ed.el;
+		const ox = st.left - root.left, oy = st.top - root.top;
+		const x0 = ox + this.vx + b.x0 * this.scale, y0 = oy + this.vy + b.y0 * this.scale, y1 = oy + this.vy + b.y1 * this.scale;
+		let top = y1 + 10;
+		if (top + p.offsetHeight > root.height - 4) top = Math.max(4, y0 - p.offsetHeight - 10);
+		p.style.left = `${Math.max(4, Math.min(x0, root.width - p.offsetWidth - 4))}px`;
+		p.style.top = `${Math.min(top, root.height - p.offsetHeight - 4)}px`;
+	}
+
+	/** End in-place editing: keep (save) the text or throw it away. */
+	private finishEdit(keep: boolean): void {
+		const f = this.fEdit;
+		if (!f) return;
+		this.fEdit = null;
+		f.ro.disconnect();
+		f.ed.destroy();
+		f.prev.remove();
+		f.frame?.remove();
+		const tex = f.tex = f.ed.value; // the latest text, even if the preview had not caught up
+		this.scheduleRender();
+		if (!keep || this.broken !== null) return;
+		const size = (fs: number) => (f.per ? { w: round(f.per.w * fs, 2), h: round(f.per.h * fs, 2) } : {});
+		if (f.target) {
+			const cur = this.doc.items.find((it) => it.id === f.target?.id);
+			if (!cur || cur.type !== 'formula' || tex === cur.tex) return;
+			if (!tex) { this.removeItem(cur); return; }
+			this.replaceItem(cur, { ...cur, tex, ...size(cur.fontSize) });
+			return;
+		}
+		if (!tex) return;
+		const fs = round(f.fs, 2);
+		const it: FormulaItem = {
+			type: 'formula', id: uid(), color: this.ink, size: 0, fill: null, tex, x: round(f.x, 2), y: round(f.y, 2), fontSize: fs,
+			w: round(f.per ? f.per.w * fs : Math.max(1, tex.length) * 0.5 * fs, 2), h: round(f.per ? f.per.h * fs : 1.2 * fs, 2),
+		};
+		this.commit(it);
+		// Select it, so it can be moved or resized right away; tapping the select key again returns to the formula tool.
+		this.setTool('select');
+		this.selected.clear();
+		this.selected.add(it.id);
+		this.scheduleRender();
 	}
 
 	private removeItem(old: Item): void {
@@ -1606,6 +1695,7 @@ export class PenCanvasView extends TextFileView {
 		this.diag.types.add(e.pointerType);
 		this.rect = this.stage.getBoundingClientRect();
 		if (this.drawerOpen) this.setDrawer(false);
+		if (this.fEdit) { this.finishEdit(true); return; } // a tap on the canvas finishes the formula being edited
 
 		if (e.pointerType === 'touch') {
 			if (this.g && this.g.pointerType !== 'touch') return; // palm rejection while pen/mouse is active
@@ -1668,7 +1758,7 @@ export class PenCanvasView extends TextFileView {
 			const [x, y] = this.toWorld(e);
 			this.bucket(x, y);
 		} else if (tool === 'formula') {
-			// Tap: edit the formula under the pen, or add one here. Acts on pointer-up, so a drag does nothing.
+			// Drag a box for a new formula (like a text box), tap to add one at the default size, tap a formula to edit it. Acts on pointer-up.
 			const g = this.newGesture(e, 'formula');
 			g.hitId = this.formulaAt(g.sx, g.sy, 8 / this.scale)?.id;
 			this.g = g;
@@ -1789,6 +1879,7 @@ export class PenCanvasView extends TextFileView {
 				this.scheduleRender();
 				break;
 			}
+			case 'formula':
 			case 'box': {
 				const c = this.lctx;
 				this.clearCtx(c); this.applyT(c);
@@ -1888,7 +1979,16 @@ export class PenCanvasView extends TextFileView {
 				break;
 			}
 			case 'formula': {
-				if (Math.hypot(e.clientX - g.lx, e.clientY - g.ly) >= 10) break; // a drag, not a tap
+				this.clearCtx(this.lctx);
+				if (Math.hypot(e.clientX - g.lx, e.clientY - g.ly) >= 10) {
+					// Dragged a box, like a text box: the new formula goes in it, scaled to fit.
+					const x0 = Math.min(g.sx, g.cx), y0 = Math.min(g.sy, g.cy);
+					let x1 = Math.max(g.sx, g.cx), y1 = Math.max(g.sy, g.cy);
+					if ((x1 - x0) * this.scale < 24) x1 = x0 + 24 / this.scale;
+					if ((y1 - y0) * this.scale < 20) y1 = y0 + 30 / this.scale; // a flat drag: one line of the default size
+					this.later(() => this.editFormula(null, x0, y0, { x0, y0, x1, y1 }));
+					break;
+				}
 				const hit = g.hitId ? this.doc.items.find((it) => it.id === g.hitId) : undefined;
 				this.later(() => (hit?.type === 'formula' ? this.editFormula(hit) : this.editFormula(null, g.sx, g.sy)));
 				break;

@@ -1593,7 +1593,6 @@ function renderTex(el, tex) {
     return false;
   }
 }
-var PREVIEW_PX = 24;
 var SNIPPETS = [
   ["a\u2044b", "\\frac{}{}"],
   ["\u221A", "\\sqrt{}"],
@@ -1616,64 +1615,47 @@ var SNIPPETS = [
   ["\u2260", "\\ne "],
   ["\u2192", "\\to "]
 ];
-var FormulaModal = class extends import_obsidian2.Modal {
-  constructor(app, tex, isNew, onDone) {
-    super(app);
-    this.tex = tex;
-    this.isNew = isNew;
-    this.onDone = onDone;
+var FormulaEditor = class {
+  constructor(parent, tex, onInput, onDone, onCancel) {
+    this.onInput = onInput;
     this.timer = 0;
-    this.cancelled = false;
-    this.done = false;
-  }
-  onOpen() {
-    this.modalEl.addClass("pc-formula-modal");
-    this.titleEl.setText(this.isNew ? tr("\u63D2\u5165\u516C\u5F0F (LaTeX)", "Insert formula (LaTeX)") : tr("\u7F16\u8F91\u516C\u5F0F (LaTeX)", "Edit formula (LaTeX)"));
-    const c2 = this.contentEl;
-    this.input = c2.createEl("textarea", { cls: "pc-formula-input", attr: { rows: "3", spellcheck: "false", autocapitalize: "off", autocomplete: "off", placeholder: "e.g. \\frac{a}{b} = \\sqrt{x^2 + 1}" } });
-    this.input.value = this.tex;
+    const el = parent.createDiv({ cls: "pc-formula-panel" });
+    this.el = el;
+    this.input = el.createEl("textarea", { cls: "pc-formula-input", attr: { rows: "2", spellcheck: "false", autocapitalize: "off", autocomplete: "off", placeholder: "LaTeX, e.g. \\frac{a}{b}" } });
+    this.input.value = tex;
     this.input.addEventListener("input", () => this.schedule());
     this.input.addEventListener("keydown", (e2) => {
-      if (e2.key === "Enter" && (e2.ctrlKey || e2.metaKey)) {
+      if (e2.key === "Enter" && (e2.ctrlKey || e2.metaKey) || e2.key === "Escape") {
         e2.preventDefault();
-        this.close();
+        onDone();
       }
+      e2.stopPropagation();
     });
-    const bar = c2.createDiv({ cls: "pc-formula-snippets" });
+    const bar = el.createDiv({ cls: "pc-formula-snippets" });
     for (const [label, text] of SNIPPETS) {
       const b2 = bar.createEl("button", { cls: "pc-formula-snippet", text: label, attr: { "aria-label": text.trim() } });
       b2.addEventListener("pointerdown", (e2) => e2.preventDefault());
       b2.addEventListener("click", () => this.insert(text));
     }
-    this.preview = c2.createDiv({ cls: "pc-formula-preview" });
-    this.box = this.preview.createDiv({ cls: "pc-math" });
-    this.box.style.fontSize = `${PREVIEW_PX}px`;
-    const acts = c2.createDiv({ cls: "modal-button-container" });
-    acts.createEl("button", { text: tr("\u53D6\u6D88", "Cancel") }).addEventListener("click", () => {
-      this.cancelled = true;
-      this.close();
-    });
-    acts.createEl("button", { cls: "mod-cta", text: tr("\u5B8C\u6210", "Done") }).addEventListener("click", () => this.close());
-    c2.createDiv({ cls: "pc-formula-hint", text: tr("Ctrl/\u2318+Enter \u5B8C\u6210\u3002\u70B9\u5916\u9762\u6216\u6309 Esc \u4E5F\u4F1A\u4FDD\u7559\u4FEE\u6539\uFF0C\u53EA\u6709\u201C\u53D6\u6D88\u201D\u4F1A\u653E\u5F03\u3002\u6E05\u7A7A\u5185\u5BB9\u5E76\u5B8C\u6210 = \u5220\u9664\u516C\u5F0F\u3002", "Ctrl/\u2318+Enter to finish. Tapping outside or Esc also keeps your changes; only Cancel discards them. Clear the text and finish to delete the formula.") });
-    this.update();
+    const acts = el.createDiv({ cls: "pc-formula-acts" });
+    acts.createSpan({ cls: "pc-formula-hint", text: tr("\u70B9\u753B\u5E03\u6216 Ctrl+Enter \u5B8C\u6210", "Tap the canvas or Ctrl+Enter to finish") });
+    const cancel = acts.createEl("button", { text: tr("\u53D6\u6D88", "Cancel") });
+    cancel.addEventListener("pointerdown", (e2) => e2.preventDefault());
+    cancel.addEventListener("click", onCancel);
+    const done = acts.createEl("button", { cls: "mod-cta", text: tr("\u5B8C\u6210", "Done") });
+    done.addEventListener("pointerdown", (e2) => e2.preventDefault());
+    done.addEventListener("click", onDone);
     window.setTimeout(() => {
       this.input.focus();
       this.input.setSelectionRange(this.input.value.length, this.input.value.length);
-    }, 50);
+    }, 30);
   }
-  onClose() {
+  get value() {
+    return this.input.value.trim();
+  }
+  destroy() {
     window.clearTimeout(this.timer);
-    if (this.cancelled || this.done) return;
-    this.done = true;
-    const tex = this.input.value.trim();
-    let per2 = null;
-    if (tex && loaded) {
-      renderTex(this.box, tex);
-      const r2 = this.box.getBoundingClientRect();
-      if (r2.width > 0 && r2.height > 0) per2 = { w: r2.width / PREVIEW_PX, h: r2.height / PREVIEW_PX };
-    }
-    this.onDone(tex, per2);
-    this.contentEl.empty();
+    this.el.remove();
   }
   insert(text) {
     var _a, _b;
@@ -1687,23 +1669,7 @@ var FormulaModal = class extends import_obsidian2.Modal {
   }
   schedule() {
     window.clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => this.update(), 120);
-  }
-  update() {
-    const tex = this.input.value.trim();
-    if (!tex) {
-      this.box.empty();
-      this.box.createSpan({ cls: "pc-formula-empty", text: tr("\uFF08\u9884\u89C8\uFF09", "(preview)") });
-      return;
-    }
-    void mathReady().then((ok) => {
-      if (this.input.value.trim() !== tex) return;
-      if (!ok) {
-        this.box.setText(tr("MathJax \u65E0\u6CD5\u52A0\u8F7D\uFF0C\u53EA\u80FD\u4FDD\u5B58\u6E90\u7801\u3002", "MathJax could not be loaded; only the source is saved."));
-        return;
-      }
-      renderTex(this.box, tex);
-    });
+    this.timer = window.setTimeout(() => this.onInput(this.value), 120);
   }
 };
 
@@ -1737,6 +1703,10 @@ var FAN_COLUMNS = [
   ].map((c2) => [mixHex(c2, "#000000", 0.35), c2, mixHex(c2, "#ffffff", 0.4), mixHex(c2, "#ffffff", 0.7)]),
   ["custom"]
 ];
+function typing() {
+  const a2 = activeDocument.activeElement;
+  return !!a2 && (a2.tagName === "TEXTAREA" || a2.tagName === "INPUT" || a2.isContentEditable);
+}
 var SLOW_MS = 10;
 var clipboard = [];
 var pasteCount = 0;
@@ -1823,11 +1793,20 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
     this.fanOff = 0;
     this.slidersDrawnOff = false;
     this.sizeFixTimer = 0;
+    /**
+     * Formula being edited in place: the panel with the source, the live result on the canvas (preview) and, for a
+     * formula drawn as a box, the box (the formula is fitted into it while typing).
+     */
+    this.fEdit = null;
     this.onDown = (e2) => {
       if (this.broken !== null) return;
       this.diag.types.add(e2.pointerType);
       this.rect = this.stage.getBoundingClientRect();
       if (this.drawerOpen) this.setDrawer(false);
+      if (this.fEdit) {
+        this.finishEdit(true);
+        return;
+      }
       if (e2.pointerType === "touch") {
         if (this.g && this.g.pointerType !== "touch") return;
         this.touches.set(e2.pointerId, { x: e2.clientX, y: e2.clientY });
@@ -1940,6 +1919,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
           this.scheduleRender();
           break;
         }
+        case "formula":
         case "box": {
           const c2 = this.lctx;
           this.clearCtx(c2);
@@ -2045,7 +2025,15 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
           break;
         }
         case "formula": {
-          if (Math.hypot(e2.clientX - g2.lx, e2.clientY - g2.ly) >= 10) break;
+          this.clearCtx(this.lctx);
+          if (Math.hypot(e2.clientX - g2.lx, e2.clientY - g2.ly) >= 10) {
+            const x0 = Math.min(g2.sx, g2.cx), y0 = Math.min(g2.sy, g2.cy);
+            let x1 = Math.max(g2.sx, g2.cx), y1 = Math.max(g2.sy, g2.cy);
+            if ((x1 - x0) * this.scale < 24) x1 = x0 + 24 / this.scale;
+            if ((y1 - y0) * this.scale < 20) y1 = y0 + 30 / this.scale;
+            this.later(() => this.editFormula(null, x0, y0, { x0, y0, x1, y1 }));
+            break;
+          }
           const hit = g2.hitId ? this.doc.items.find((it) => it.id === g2.hitId) : void 0;
           this.later(() => (hit == null ? void 0 : hit.type) === "formula" ? this.editFormula(hit) : this.editFormula(null, g2.sx, g2.sy));
           break;
@@ -2074,44 +2062,53 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
     this.color = activeDocument.body.classList.contains("theme-dark") ? "#ffffff" : "#1e1e1e";
     this.scope = new import_obsidian3.Scope(this.app.scope);
     this.scope.register(["Mod"], "z", () => {
+      if (typing()) return true;
       this.undo();
       return false;
     });
     this.scope.register(["Mod", "Shift"], "z", () => {
+      if (typing()) return true;
       this.redo();
       return false;
     });
     this.scope.register(["Mod"], "y", () => {
+      if (typing()) return true;
       this.redo();
       return false;
     });
     this.scope.register(["Mod"], "c", () => {
+      if (typing()) return true;
       if (!this.selected.size) return true;
       this.copySelected();
       return false;
     });
     this.scope.register(["Mod"], "x", () => {
+      if (typing()) return true;
       if (!this.selected.size) return true;
       this.copySelected();
       this.deleteSelected();
       return false;
     });
     this.scope.register(["Mod"], "v", () => {
+      if (typing()) return true;
       if (!clipboard.length) return true;
       this.paste();
       return false;
     });
     this.scope.register(["Mod"], "d", () => {
+      if (typing()) return true;
       if (!this.selected.size) return true;
       this.copySelected();
       this.paste();
       return false;
     });
     this.scope.register([], "Delete", () => {
+      if (typing()) return true;
       this.deleteSelected();
       return false;
     });
     this.scope.register([], "Backspace", () => {
+      if (typing()) return true;
       this.deleteSelected();
       return false;
     });
@@ -2214,6 +2211,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
   async onClose() {
     var _a, _b, _c;
     (_a = this.ro) == null ? void 0 : _a.disconnect();
+    this.finishEdit(true);
     (_b = this.fRO) == null ? void 0 : _b.disconnect();
     if (this.raf) window.cancelAnimationFrame(this.raf);
     (_c = this.gl) == null ? void 0 : _c.dispose();
@@ -3094,6 +3092,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
     this.stage.style.setProperty("--pc-bg", this.doc.background);
   }
   setTool(t2) {
+    if (this.fEdit) this.finishEdit(true);
     if (!_PenCanvasView.TOGGLE_TOOLS.includes(t2)) this.backTool = t2;
     this.tool = t2;
     if (_PenCanvasView.DRAWER.includes(t2) && this.plugin.settings.lastShape !== t2) {
@@ -3340,7 +3339,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
   // ---------- formulas ----------
   /** Create, update, place and remove the formula elements to match the items and the view. */
   layoutFormulas() {
-    var _a, _b, _c;
+    var _a, _b, _c, _d, _e;
     const layer = this.fLayer;
     if (!layer) return;
     const ready = mathLoaded();
@@ -3382,15 +3381,16 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
       const dx = moving && this.selected.has(it.id) ? this.moveDx : 0, dy = moving && this.selected.has(it.id) ? this.moveDy : 0;
       const b2 = itemBBox(it);
       const show = intersects({ x0: b2.x0 + dx, y0: b2.y0 + dy, x1: b2.x1 + dx, y1: b2.y1 + dy }, vb);
-      el.toggleClass("is-hidden", !show);
+      el.toggleClass("is-hidden", !show || ((_d = (_c = this.fEdit) == null ? void 0 : _c.target) == null ? void 0 : _d.id) === it.id);
       if (show) el.style.transform = `translate(${(this.vx + (it.x + dx) * this.scale).toFixed(2)}px, ${(this.vy + (it.y + dy) * this.scale).toFixed(2)}px) scale(${this.scale})`;
       if (e2.mw > 0 && (Math.abs(e2.mw - it.w) > 0.5 || Math.abs(e2.mh - it.h) > 0.5)) this.queueSizeFix();
     }
     for (const [id, e2] of this.fEls) if (!seen.has(id)) {
-      (_c = this.fRO) == null ? void 0 : _c.unobserve(e2.el);
+      (_e = this.fRO) == null ? void 0 : _e.unobserve(e2.el);
       e2.el.remove();
       this.fEls.delete(id);
     }
+    this.layoutEdit();
   }
   measureFormulas(entries) {
     let changed = false;
@@ -3434,45 +3434,128 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
     this.doc.items = items;
     this.scheduleRender();
   }
-  /** Formula editor for an existing formula, or for a new one with its top-left corner at (x, y). */
-  editFormula(target, x2 = 0, y2 = 0) {
+  /**
+   * Edit a formula in place: an existing one, or a new one with its top-left corner at (x, y). With a box (dragged
+   * with the formula tool, like a text box) the new formula is scaled to fit inside it.
+   */
+  editFormula(target, x2 = 0, y2 = 0, box = null) {
+    var _a, _b, _c, _d;
+    if (this.broken !== null || !this.fLayer) return;
+    if (this.fEdit) this.finishEdit(true);
+    const layer = this.fLayer;
+    const prev = layer.createDiv({ cls: "pc-math pc-formula pc-formula-live" });
+    const frame = box ? layer.createDiv({ cls: "pc-formula-frame" }) : null;
+    const fs = target ? target.fontSize : box ? (box.y1 - box.y0) / 1.25 : round(24 / this.scale, 2);
+    const ed = new FormulaEditor(this.contentEl, (_a = target == null ? void 0 : target.tex) != null ? _a : "", (tex) => this.previewFormula(tex), () => this.finishEdit(true), () => this.finishEdit(false));
+    this.shield(ed.el);
+    const ro = new ResizeObserver((es) => {
+      var _a2;
+      const f2 = this.fEdit, r2 = (_a2 = es[es.length - 1]) == null ? void 0 : _a2.contentRect;
+      if (!f2 || !r2 || r2.width <= 0 || r2.height <= 0 || !f2.tex) return;
+      f2.per = { w: r2.width / f2.fs, h: r2.height / f2.fs };
+      if (!f2.box) return;
+      const bw = f2.box.x1 - f2.box.x0, bh = f2.box.y1 - f2.box.y0;
+      const fit = Math.min(bh / 1.25, bw / f2.per.w, bh / f2.per.h);
+      if (Math.abs(fit - f2.fs) / f2.fs > 0.01) {
+        f2.fs = fit;
+        this.layoutFormulas();
+      }
+    });
+    ro.observe(prev);
+    this.fEdit = { target, x: (_b = target == null ? void 0 : target.x) != null ? _b : x2, y: (_c = target == null ? void 0 : target.y) != null ? _c : y2, box, fs, per: null, tex: "", ed, prev, frame, ro };
+    this.selected.clear();
+    this.previewFormula((_d = target == null ? void 0 : target.tex) != null ? _d : "");
+    this.scheduleRender();
+  }
+  previewFormula(tex) {
+    const f2 = this.fEdit;
+    if (!f2) return;
+    f2.tex = tex;
+    if (!tex) {
+      f2.prev.empty();
+      f2.per = null;
+      if (f2.box) f2.fs = (f2.box.y1 - f2.box.y0) / 1.25;
+    } else if (mathLoaded()) renderTex(f2.prev, tex);
+    else {
+      f2.prev.empty();
+      f2.prev.createSpan({ cls: "pc-math-raw", text: tex });
+    }
+    this.layoutFormulas();
+  }
+  /** Place the live formula, its box and the editor panel (below the formula, or above when there is no room). */
+  layoutEdit() {
+    var _a, _b, _c;
+    const f2 = this.fEdit;
+    if (!f2) return;
+    const color = (_b = (_a = f2.target) == null ? void 0 : _a.color) != null ? _b : this.ink;
+    f2.prev.style.color = color;
+    f2.prev.style.fontSize = `${f2.fs}px`;
+    f2.prev.style.transform = `translate(${(this.vx + f2.x * this.scale).toFixed(2)}px, ${(this.vy + f2.y * this.scale).toFixed(2)}px) scale(${this.scale})`;
+    const w2 = f2.per && f2.tex ? f2.per.w * f2.fs : 0, h2 = f2.per && f2.tex ? f2.per.h * f2.fs : f2.fs * 1.25;
+    const b2 = (_c = f2.box) != null ? _c : { x0: f2.x, y0: f2.y, x1: f2.x + w2, y1: f2.y + h2 };
+    if (f2.frame) {
+      Object.assign(f2.frame.style, {
+        left: `${this.vx + b2.x0 * this.scale}px`,
+        top: `${this.vy + b2.y0 * this.scale}px`,
+        width: `${(b2.x1 - b2.x0) * this.scale}px`,
+        height: `${(b2.y1 - b2.y0) * this.scale}px`
+      });
+    }
+    const root = this.contentEl.getBoundingClientRect(), st = this.stage.getBoundingClientRect(), p2 = f2.ed.el;
+    const ox = st.left - root.left, oy = st.top - root.top;
+    const x0 = ox + this.vx + b2.x0 * this.scale, y0 = oy + this.vy + b2.y0 * this.scale, y1 = oy + this.vy + b2.y1 * this.scale;
+    let top = y1 + 10;
+    if (top + p2.offsetHeight > root.height - 4) top = Math.max(4, y0 - p2.offsetHeight - 10);
+    p2.style.left = `${Math.max(4, Math.min(x0, root.width - p2.offsetWidth - 4))}px`;
+    p2.style.top = `${Math.min(top, root.height - p2.offsetHeight - 4)}px`;
+  }
+  /** End in-place editing: keep (save) the text or throw it away. */
+  finishEdit(keep) {
     var _a;
-    if (this.broken !== null) return;
-    new FormulaModal(this.app, (_a = target == null ? void 0 : target.tex) != null ? _a : "", !target, (tex, per2) => {
-      var _a2, _b;
-      if (this.broken !== null) return;
-      if (target) {
-        const cur = this.doc.items.find((it2) => it2.id === target.id);
-        if (!cur || cur.type !== "formula" || tex === cur.tex) return;
-        if (!tex) {
-          this.selected.delete(cur.id);
-          this.removeItem(cur);
-          return;
-        }
-        this.replaceItem(cur, { ...cur, tex, ...per2 ? { w: round(per2.w * cur.fontSize, 2), h: round(per2.h * cur.fontSize, 2) } : {} });
+    const f2 = this.fEdit;
+    if (!f2) return;
+    this.fEdit = null;
+    f2.ro.disconnect();
+    f2.ed.destroy();
+    f2.prev.remove();
+    (_a = f2.frame) == null ? void 0 : _a.remove();
+    const tex = f2.tex = f2.ed.value;
+    this.scheduleRender();
+    if (!keep || this.broken !== null) return;
+    const size = (fs2) => f2.per ? { w: round(f2.per.w * fs2, 2), h: round(f2.per.h * fs2, 2) } : {};
+    if (f2.target) {
+      const cur = this.doc.items.find((it2) => {
+        var _a2;
+        return it2.id === ((_a2 = f2.target) == null ? void 0 : _a2.id);
+      });
+      if (!cur || cur.type !== "formula" || tex === cur.tex) return;
+      if (!tex) {
+        this.removeItem(cur);
         return;
       }
-      if (!tex) return;
-      const fs = round(24 / this.scale, 2);
-      const it = {
-        type: "formula",
-        id: uid(),
-        color: this.ink,
-        size: 0,
-        fill: null,
-        tex,
-        x: round(x2, 2),
-        y: round(y2, 2),
-        fontSize: fs,
-        w: round(((_a2 = per2 == null ? void 0 : per2.w) != null ? _a2 : Math.max(1, tex.length) * 0.5) * fs, 2),
-        h: round(((_b = per2 == null ? void 0 : per2.h) != null ? _b : 1.2) * fs, 2)
-      };
-      this.commit(it);
-      this.setTool("select");
-      this.selected.clear();
-      this.selected.add(it.id);
-      this.scheduleRender();
-    }).open();
+      this.replaceItem(cur, { ...cur, tex, ...size(cur.fontSize) });
+      return;
+    }
+    if (!tex) return;
+    const fs = round(f2.fs, 2);
+    const it = {
+      type: "formula",
+      id: uid(),
+      color: this.ink,
+      size: 0,
+      fill: null,
+      tex,
+      x: round(f2.x, 2),
+      y: round(f2.y, 2),
+      fontSize: fs,
+      w: round(f2.per ? f2.per.w * fs : Math.max(1, tex.length) * 0.5 * fs, 2),
+      h: round(f2.per ? f2.per.h * fs : 1.2 * fs, 2)
+    };
+    this.commit(it);
+    this.setTool("select");
+    this.selected.clear();
+    this.selected.add(it.id);
+    this.scheduleRender();
   }
   removeItem(old) {
     this.snapshot();
