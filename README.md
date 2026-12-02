@@ -3,7 +3,7 @@
 An infinite canvas for handwriting in Obsidian, for desktop and Android tablets (S Pen pressure supported).
 
 - **New canvas**: right-click a folder → *New pen canvas*, the ribbon pen icon, or the command *New pen canvas*. Files end in `.pencanvas`.
-- **Disc menu** (no toolbar): two handles sit on the outer ring at the top and bottom ends of the helper zone; drag either to move the disc; tap the bottom "···" for settings (canvas background, fit all, left-hand mode).
+- **Disc menu** (no toolbar): two handles sit on the outer ring at the top and bottom ends of the helper zone; drag either to move the disc; tap the bottom "···" for settings (canvas background color and pattern: plain, grid, dots or lines; fit all, left-hand mode).
   - Centre: shows the current tool; tap for *Pan*, tap again for the previous tool.
   - *Color / opacity* sits alone at the top, filled with the current color. Work keys: *Pen*, *Select / move*, *Eraser* (removes every item its circle touches, line or fill, as a whole; with a selection, tapping it deletes the selection), *Fill* (opens the pattern panel), *Shapes*. Select and Eraser go back to the previous tool when tapped again. While the eraser is active, the size slider sets the eraser size (6–100 px) instead of the line width. The Shapes key shows the last shape; tap it again while a shape is active to open the drawer with *Rectangle*, *Ellipse*, *Line*, *Arrow* and *Formula* (Σ).
   - Helper keys: *Undo*, *Redo*, *Copy selection*, *Paste*.
@@ -49,7 +49,7 @@ Obsidian 无限画布 + 手写插件。电脑和安卓平板都能用。
 - LaTeX 公式：在形状抽屉里（Σ 键）。像 PPT 文本框一样在画布上拖一个框（只点一下就是默认大小），在旁边弹出的小面板里输入 LaTeX，公式边输入边直接显示在框里，并自动缩放到刚好放进框。面板里有分式、根号、求和、积分、希腊字母等插入按钮。点画布或「完成」结束。公式用 Obsidian 自带的 MathJax 渲染，文件里存的是 LaTeX 源码，不是图片，随时能改：用框选工具双击公式（或用公式工具点它）就在原地重新编辑，清空内容再完成就是删除。选中、移动、改颜色/透明度、复制粘贴、撤销、橡皮擦都和其他元素一样；只选中公式时选框右下角有一个方块手柄，拖动缩放大小。点画布、按 Esc 或 Ctrl+Enter 都会保留修改，只有「取消」会放弃。
 - 复制/粘贴：选中后点菜单里的复制、粘贴按钮，或 Ctrl+C / Ctrl+X / Ctrl+V，Ctrl+D 原地复制一份。可以跨画布粘贴。
 - 填充默认用 WebGL（显卡）绘制：图案逐像素计算，放大不糊、大量填充不卡；缩小到图案比像素还细时淡化成平均灰度，避免闪烁。设置里可关闭（改回 Canvas 2D），WebGL 不可用时自动回退。
-- 画布背景色（BG，色块选择，记住上次的选择）。没选过时跟随主题：暗色主题黑底白笔，亮色主题白底黑笔。
+- 画布背景色（BG，色块选择，记住上次的选择）。第二排是背景图案：无、方格、点阵、横线，跟着画布平移缩放（缩得很小时自动隔几条才画一条），存在文件的 `pattern` 字段里，新画布沿用上次的选择。没选过时跟随主题：暗色主题黑底白笔，亮色主题白底黑笔。
 - 填充（油漆桶）：点封闭区域内部就用当前颜色+透明度填充。多条笔画围成的区域也可以；区域刚好是一个形状的内部时，填充记在形状上，跟着形状移动；否则生成一个独立的填充区域（`polygon`，`size` 为 0）。填充总是画在线条下面。点填充工具会弹出面板：左边是样式图示（实心、斜线、网格线、圆点、电子云），右边是密度 10–100%（实心固定 100%）；存为 `fillStyle` / `fillDensity`。没画闭合的手画笔画，首尾缺口小于笔画大小约 60% 时也当作封闭。区域要在当前屏幕内封闭；线条之间约 5 像素以内的小缺口会被当作封闭（设置里可调）。
 - 比例吸附（类似 OneNote）：拖椭圆/矩形时在 1:1（正圆/正方形）、4:3、3:4、2:1、1:2 停一下（每档约 ±10%），旁边显示比例；直线/箭头在 0°/45°/90°… 停一下。
 - 对齐吸附：画形状、移动选中内容时吸附到其他形状的边和中线，显示参考线。选中内容后点颜色/粗细/填充会改选中的内容。

@@ -217,6 +217,38 @@ function R(e2, t2 = {}) {
   return P(L(e2, t2), t2);
 }
 
+// src/types.ts
+var fillStyles = () => [
+  ["solid", tr("\u5B9E\u5FC3", "Solid")],
+  ["hatch", tr("\u659C\u7EBF", "Hatch")],
+  ["cross", tr("\u7F51\u683C\u7EBF", "Crosshatch")],
+  ["dots", tr("\u5706\u70B9", "Dots")],
+  ["stipple", tr("\u7535\u5B50\u4E91\uFF08\u968F\u673A\u70B9\uFF09", "Stipple (random dots)")]
+];
+var BG_PATTERNS = ["grid", "dots", "lines"];
+var DEFAULT_SETTINGS = {
+  penOnly: true,
+  thinning: 0.6,
+  smoothing: 0.5,
+  streamline: 0.3,
+  pressureGamma: 1,
+  prediction: true,
+  desynchronized: true,
+  defaultBackground: "#ffffff",
+  bgChosen: false,
+  defaultPattern: null,
+  snap: true,
+  leftHand: false,
+  fillGap: 5,
+  glFill: true,
+  hubX: 0,
+  hubY: 0,
+  recentColors: [],
+  lastShape: "rect",
+  eraserSize: 24,
+  lang: "auto"
+};
+
 // src/geometry.ts
 var cache = /* @__PURE__ */ new WeakMap();
 function strokeOutlinePath(points, s2) {
@@ -642,12 +674,12 @@ function uid() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 function serialize(d2) {
-  const head = JSON.stringify({ type: d2.type, version: d2.version, background: d2.background });
+  const head = JSON.stringify({ type: d2.type, version: d2.version, background: d2.background, ...d2.pattern ? { pattern: d2.pattern } : {} });
   const items = d2.items.map((i2) => JSON.stringify(i2));
   return head.slice(0, -1) + ',"items":[' + (items.length ? "\n" + items.join(",\n") + "\n" : "") + "]}\n";
 }
-function emptyDoc(bg) {
-  return { type: "pen-canvas", version: 1, background: bg, items: [] };
+function emptyDoc(bg, pattern = null) {
+  return { type: "pen-canvas", version: 1, background: bg, ...pattern ? { pattern } : {}, items: [] };
 }
 function parseDoc(text) {
   if (!text.trim()) return null;
@@ -673,7 +705,8 @@ function parseDoc(text) {
       i2.points = i2.points.map((p2) => [p2[0], p2[1], typeof p2[2] === "number" ? p2[2] : 0.5]);
     }
   }
-  return { type: "pen-canvas", version: 1, background: typeof raw.background === "string" ? raw.background : "#ffffff", items };
+  const pattern = BG_PATTERNS.includes(raw.pattern) ? { pattern: raw.pattern } : {};
+  return { type: "pen-canvas", version: 1, background: typeof raw.background === "string" ? raw.background : "#ffffff", ...pattern, items };
 }
 function segsCross(ax, ay, bx, by, cx, cy, dx, dy) {
   const o2 = (px, py, qx, qy, rx, ry) => Math.sign((qx - px) * (ry - py) - (qy - py) * (rx - px));
@@ -1529,36 +1562,6 @@ var ColorPicker = class {
   }
 };
 
-// src/types.ts
-var fillStyles = () => [
-  ["solid", tr("\u5B9E\u5FC3", "Solid")],
-  ["hatch", tr("\u659C\u7EBF", "Hatch")],
-  ["cross", tr("\u7F51\u683C\u7EBF", "Crosshatch")],
-  ["dots", tr("\u5706\u70B9", "Dots")],
-  ["stipple", tr("\u7535\u5B50\u4E91\uFF08\u968F\u673A\u70B9\uFF09", "Stipple (random dots)")]
-];
-var DEFAULT_SETTINGS = {
-  penOnly: true,
-  thinning: 0.6,
-  smoothing: 0.5,
-  streamline: 0.3,
-  pressureGamma: 1,
-  prediction: true,
-  desynchronized: true,
-  defaultBackground: "#ffffff",
-  bgChosen: false,
-  snap: true,
-  leftHand: false,
-  fillGap: 5,
-  glFill: true,
-  hubX: 0,
-  hubY: 0,
-  recentColors: [],
-  lastShape: "rect",
-  eraserSize: 24,
-  lang: "auto"
-};
-
 // src/formula.ts
 var import_obsidian2 = require("obsidian");
 var mathJax = null;
@@ -1720,9 +1723,15 @@ var backgrounds = () => [
   [tr("\u7C73\u9EC4", "Cream"), "#fbf6e9"],
   [tr("\u6D45\u7070", "Light grey"), "#f1f3f5"],
   [tr("\u6D45\u7EFF", "Light green"), "#eef6ee"],
-  [tr("\u6DF1\u7070", "Dark grey"), "#2b2b2b"],
-  [tr("\u9ED1\u8272", "Black"), "#111111"]
+  [tr("\u6DF1\u7070", "Dark grey"), "#2b2b2b"]
 ];
+var patterns2 = () => [
+  [null, tr("\u65E0\u56FE\u6848", "Plain")],
+  ["grid", tr("\u65B9\u683C", "Grid")],
+  ["dots", tr("\u70B9\u9635", "Dots")],
+  ["lines", tr("\u6A2A\u7EBF", "Lines")]
+];
+var PATTERN_STEP = 32;
 var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView {
   constructor(leaf, plugin) {
     super(leaf);
@@ -1791,6 +1800,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
     this.hubLeft = null;
     this.fanDir = 45;
     this.fanOff = 0;
+    this.patternKey = "";
     this.slidersDrawnOff = false;
     this.sizeFixTimer = 0;
     /**
@@ -2808,6 +2818,17 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
         });
         swatches.push(sw);
       }
+      el.createDiv({ cls: "pc-more-title", text: tr("\u80CC\u666F\u56FE\u6848", "Background pattern") });
+      const pg = el.createDiv({ cls: "pc-bg-grid" });
+      const pats = [];
+      for (const [pat, label] of patterns2()) {
+        const b2 = pg.createEl("button", { cls: "pc-bg-swatch pc-bg-pattern", attr: { "aria-label": label, "data-pattern": pat != null ? pat : "" } });
+        b2.addEventListener("click", () => {
+          this.setPattern(pat);
+          refresh();
+        });
+        pats.push(b2);
+      }
       const customBtn = bg.createEl("button", { cls: "pc-bg-swatch pc-bg-custom-btn", attr: { "aria-label": tr("\u81EA\u5B9A\u4E49\u80CC\u666F\u8272", "Custom background color") } });
       customBtn.addEventListener("click", () => {
         el.addClass("is-hidden");
@@ -2842,7 +2863,17 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
       });
       this.leftBtn.toggleClass("is-active", this.plugin.settings.leftHand);
       refresh = () => {
+        var _a, _b;
         for (const sw of swatches) sw.toggleClass("is-active", sw.dataset.color === this.doc.background);
+        for (const b2 of pats) {
+          const pat = b2.dataset.pattern || null;
+          b2.toggleClass("is-active", pat === ((_a = this.doc.pattern) != null ? _a : null));
+          const css = this.patternCss(pat, 8);
+          b2.style.backgroundColor = this.doc.background;
+          b2.style.backgroundImage = (_b = css == null ? void 0 : css.image) != null ? _b : "none";
+          b2.style.backgroundSize = css ? `${css.size}px ${css.size}px` : "";
+          b2.style.backgroundPosition = css ? `${css.size / 2 - 1}px ${css.size / 2 - 1}px` : "";
+        }
         const isCustom = !swatches.some((sw) => sw.dataset.color === this.doc.background);
         customBtn.toggleClass("is-active", isCustom);
         customBtn.style.setProperty("--pc-c", isCustom ? this.doc.background : "transparent");
@@ -3090,6 +3121,43 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
   }
   applyBackground() {
     this.stage.style.setProperty("--pc-bg", this.doc.background);
+    this.patternKey = "";
+    this.applyPattern();
+  }
+  setPattern(p2) {
+    if (this.broken !== null) return;
+    if (p2) this.doc.pattern = p2;
+    else delete this.doc.pattern;
+    this.applyBackground();
+    this.requestSave();
+    this.plugin.settings.defaultPattern = p2;
+    void this.plugin.saveSettings();
+  }
+  /** CSS gradients for a pattern with period `size` screen px, in a colour that reads on the background. */
+  patternCss(p2, size) {
+    if (!p2 || !BG_PATTERNS.includes(p2)) return null;
+    const bg = this.doc.background;
+    const dark = /^#[0-9a-f]{6}/i.test(bg) && textOn(bg.slice(0, 7)) === "#ffffff";
+    const c2 = dark ? "rgba(255,255,255,0.13)" : "rgba(0,0,0,0.12)", cd = dark ? "rgba(255,255,255,0.3)" : "rgba(0,0,0,0.28)";
+    const h2 = `linear-gradient(to bottom, ${c2} 1px, transparent 1px)`, v2 = `linear-gradient(to right, ${c2} 1px, transparent 1px)`;
+    const image = p2 === "grid" ? `${h2}, ${v2}` : p2 === "lines" ? h2 : `radial-gradient(circle, ${cd} 1.3px, transparent 1.8px)`;
+    return { image, size };
+  }
+  /** Background pattern on the stage (CSS, under every layer), following pan and zoom. */
+  applyPattern() {
+    var _a, _b;
+    if (!this.stage) return;
+    const p2 = (_a = this.doc.pattern) != null ? _a : null;
+    let step = PATTERN_STEP * this.scale;
+    while (step < 12) step *= 2;
+    const off = p2 === "dots" ? step / 2 : 0;
+    const key = `${p2}|${step.toFixed(3)}|${(this.vx - off).toFixed(2)}|${(this.vy - off).toFixed(2)}`;
+    if (key === this.patternKey) return;
+    this.patternKey = key;
+    const css = this.patternCss(p2, step), st = this.stage.style;
+    st.backgroundImage = (_b = css == null ? void 0 : css.image) != null ? _b : "";
+    st.backgroundSize = css ? `${step}px ${step}px` : "";
+    st.backgroundPosition = css ? `${(this.vx - off).toFixed(2)}px ${(this.vy - off).toFixed(2)}px` : "";
   }
   setTool(t2) {
     if (this.fEdit) this.finishEdit(true);
@@ -3281,6 +3349,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
   }
   drawSnap() {
     this.renderGL();
+    this.applyPattern();
     this.layoutFormulas();
     const sn = this.snap;
     if (!sn || !this.bctx) return;
@@ -3586,6 +3655,7 @@ var _PenCanvasView = class _PenCanvasView extends import_obsidian3.TextFileView 
     const moving = this.moveDx !== 0 || this.moveDy !== 0;
     this.renderGL();
     this.layoutFormulas();
+    this.applyPattern();
     if (!moving) this.moveLayers = null;
     else if (this.moveLayers || this.lastRenderMs >= SLOW_MS) {
       if (!this.moveLayers || this.moveLayers.scale !== this.scale || this.moveLayers.vx !== this.vx || this.moveLayers.vy !== this.vy) {
@@ -4279,7 +4349,7 @@ var PenCanvasPlugin = class extends import_obsidian4.Plugin {
     let i2 = 0;
     while (this.app.vault.getAbstractFileByPath((0, import_obsidian4.normalizePath)(`${dir}${base}${i2 ? " " + i2 : ""}.${EXT}`))) i2++;
     const path = (0, import_obsidian4.normalizePath)(`${dir}${base}${i2 ? " " + i2 : ""}.${EXT}`);
-    const file = await this.app.vault.create(path, serialize(emptyDoc(this.newBackground())));
+    const file = await this.app.vault.create(path, serialize(emptyDoc(this.newBackground(), this.settings.defaultPattern)));
     await this.app.workspace.getLeaf(true).openFile(file);
   }
   async setLeftHand(on) {

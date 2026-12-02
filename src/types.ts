@@ -77,10 +77,15 @@ export const fillStyles = (): [FillStyle, string][] => [
 	['dots', tr('圆点', 'Dots')], ['stipple', tr('电子云（随机点）', 'Stipple (random dots)')],
 ];
 
+/** Background pattern drawn under everything; absent = plain. */
+export type BgPattern = 'grid' | 'dots' | 'lines';
+export const BG_PATTERNS: BgPattern[] = ['grid', 'dots', 'lines'];
+
 export interface CanvasDoc {
 	type: 'pen-canvas';
 	version: 1;
 	background: string;
+	pattern?: BgPattern;
 	items: Item[];
 }
 
@@ -94,6 +99,7 @@ export interface PenSettings {
 	desynchronized: boolean;
 	defaultBackground: string;
 	bgChosen: boolean; // false = follow the theme (dark -> black canvas, light -> white)
+	defaultPattern: BgPattern | null; // background pattern of new canvases (the last one picked)
 	snap: boolean;
 	leftHand: boolean;
 	fillGap: number;
@@ -116,6 +122,7 @@ export const DEFAULT_SETTINGS: PenSettings = {
 	desynchronized: true,
 	defaultBackground: '#ffffff',
 	bgChosen: false,
+	defaultPattern: null,
 	snap: true,
 	leftHand: false,
 	fillGap: 5,

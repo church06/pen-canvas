@@ -47,7 +47,7 @@ export default class PenCanvasPlugin extends Plugin {
 		let i = 0;
 		while (this.app.vault.getAbstractFileByPath(normalizePath(`${dir}${base}${i ? ' ' + i : ''}.${EXT}`))) i++;
 		const path = normalizePath(`${dir}${base}${i ? ' ' + i : ''}.${EXT}`);
-		const file = await this.app.vault.create(path, serialize(emptyDoc(this.newBackground())));
+		const file = await this.app.vault.create(path, serialize(emptyDoc(this.newBackground(), this.settings.defaultPattern)));
 		await this.app.workspace.getLeaf(true).openFile(file);
 	}
 

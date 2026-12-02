@@ -24,7 +24,8 @@
 .pc-fill-density.is-disabled { color: var(--text-faint); }
 .pc-popover { position: absolute; z-index: 20; padding: 12px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 22px; box-shadow: var(--shadow-l); }
 .pc-popover.is-hidden { display: none; }
-.pc-bg-grid { display: grid; grid-template-columns: repeat(5, 32px); gap: 10px; }
+.pc-bg-grid { display: grid; grid-template-columns: repeat(7, 32px); gap: 10px; }
+.pc-bg-grid + .pc-more-title { margin-top: 12px; }
 .pc-more-title { font-size: var(--font-ui-smaller); color: var(--text-muted); margin: 0 0 8px 2px; }
 .pc-more-acts { display: flex; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--background-modifier-border); }
 .pc-more-act { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 10px; border-radius: 18px; white-space: nowrap; }

@@ -5,7 +5,7 @@ import { Modal, Notice, Platform, Scope, TextFileView, WorkspaceLeaf, addIcon, s
 import type PenCanvasPlugin from './main';
 import { tr } from './i18n';
 import { ColorPicker, PickerOptions, dragArea } from './picker';
-import { CanvasDoc, DrawerKind, fillStyles, FillStyle, FormulaItem, Item, Pt, ShapeItem, StrokeItem } from './types';
+import { BG_PATTERNS, BgPattern, CanvasDoc, DrawerKind, fillStyles, FillStyle, FormulaItem, Item, Pt, ShapeItem, StrokeItem } from './types';
 import { FormulaEditor, PerFont, mathLoaded, mathReady, renderTex } from './formula';
 import {
 	BBox, closedOutline, drawFill, fillTouchesCircle, drawItem, drawLine, drawShape, emptyDoc, hitItem, isFillOnly, pointInPoly, polygonArea, intersects, itemBBox, itemGeomBBox, itemTouchesBox, parseDoc, round, serialize,
@@ -78,8 +78,13 @@ interface Gesture {
 const backgrounds = (): [string, string][] => [
 	[tr('暗色', 'Dark'), DARK_BG_CONST],
 	[tr('白色', 'White'), '#ffffff'], [tr('米黄', 'Cream'), '#fbf6e9'], [tr('浅灰', 'Light grey'), '#f1f3f5'],
-	[tr('浅绿', 'Light green'), '#eef6ee'], [tr('深灰', 'Dark grey'), '#2b2b2b'], [tr('黑色', 'Black'), '#111111'],
+	[tr('浅绿', 'Light green'), '#eef6ee'], [tr('深灰', 'Dark grey'), '#2b2b2b'],
 ];
+const patterns = (): [BgPattern | null, string][] => [
+	[null, tr('无图案', 'Plain')], ['grid', tr('方格', 'Grid')], ['dots', tr('点阵', 'Dots')], ['lines', tr('横线', 'Lines')],
+];
+/** Pattern period in world units. */
+const PATTERN_STEP = 32;
 
 type PEvt = PointerEvent & { getCoalescedEvents?: () => PointerEvent[]; getPredictedEvents?: () => PointerEvent[] };
 
@@ -876,6 +881,15 @@ export class PenCanvasView extends TextFileView {
 				sw.addEventListener('click', () => { this.setBackground(c); refresh(); });
 				swatches.push(sw);
 			}
+			// Second row: background patterns (shown on the current background colour).
+			el.createDiv({ cls: 'pc-more-title', text: tr('背景图案', 'Background pattern') });
+			const pg = el.createDiv({ cls: 'pc-bg-grid' });
+			const pats: HTMLElement[] = [];
+			for (const [pat, label] of patterns()) {
+				const b = pg.createEl('button', { cls: 'pc-bg-swatch pc-bg-pattern', attr: { 'aria-label': label, 'data-pattern': pat ?? '' } });
+				b.addEventListener('click', () => { this.setPattern(pat); refresh(); });
+				pats.push(b);
+			}
 			// Custom colour: a swatch like the others that opens a hidden native picker (the native input itself
 			// cannot be sized reliably on mobile).
 			const customBtn = bg.createEl('button', { cls: 'pc-bg-swatch pc-bg-custom-btn', attr: { 'aria-label': tr('自定义背景色', 'Custom background color') } });
@@ -900,6 +914,15 @@ export class PenCanvasView extends TextFileView {
 			this.leftBtn.toggleClass('is-active', this.plugin.settings.leftHand);
 			refresh = () => {
 				for (const sw of swatches) sw.toggleClass('is-active', sw.dataset.color === this.doc.background);
+				for (const b of pats) {
+					const pat = (b.dataset.pattern || null) as BgPattern | null;
+					b.toggleClass('is-active', pat === (this.doc.pattern ?? null));
+					const css = this.patternCss(pat, 8);
+					b.style.backgroundColor = this.doc.background;
+					b.style.backgroundImage = css?.image ?? 'none';
+					b.style.backgroundSize = css ? `${css.size}px ${css.size}px` : '';
+					b.style.backgroundPosition = css ? `${css.size / 2 - 1}px ${css.size / 2 - 1}px` : '';
+				}
 				const isCustom = !swatches.some((sw) => sw.dataset.color === this.doc.background);
 				customBtn.toggleClass('is-active', isCustom);
 				customBtn.style.setProperty('--pc-c', isCustom ? this.doc.background : 'transparent');
@@ -1133,6 +1156,46 @@ export class PenCanvasView extends TextFileView {
 
 	private applyBackground(): void {
 		this.stage.style.setProperty('--pc-bg', this.doc.background);
+		this.patternKey = '';
+		this.applyPattern();
+	}
+
+	private setPattern(p: BgPattern | null): void {
+		if (this.broken !== null) return;
+		if (p) this.doc.pattern = p; else delete this.doc.pattern;
+		this.applyBackground();
+		this.requestSave();
+		this.plugin.settings.defaultPattern = p; // new canvases start with the last pattern picked
+		void this.plugin.saveSettings();
+	}
+
+	/** CSS gradients for a pattern with period `size` screen px, in a colour that reads on the background. */
+	private patternCss(p: BgPattern | null, size: number): { image: string; size: number } | null {
+		if (!p || !BG_PATTERNS.includes(p)) return null;
+		const bg = this.doc.background;
+		const dark = /^#[0-9a-f]{6}/i.test(bg) && textOn(bg.slice(0, 7)) === '#ffffff';
+		const c = dark ? 'rgba(255,255,255,0.13)' : 'rgba(0,0,0,0.12)', cd = dark ? 'rgba(255,255,255,0.3)' : 'rgba(0,0,0,0.28)';
+		const h = `linear-gradient(to bottom, ${c} 1px, transparent 1px)`, v = `linear-gradient(to right, ${c} 1px, transparent 1px)`;
+		const image = p === 'grid' ? `${h}, ${v}` : p === 'lines' ? h : `radial-gradient(circle, ${cd} 1.3px, transparent 1.8px)`;
+		return { image, size };
+	}
+
+	private patternKey = '';
+	/** Background pattern on the stage (CSS, under every layer), following pan and zoom. */
+	private applyPattern(): void {
+		if (!this.stage) return;
+		const p = this.doc.pattern ?? null;
+		// Keep lines at least 12 px apart on screen: zoomed out, every 2nd, 4th... line is drawn.
+		let step = PATTERN_STEP * this.scale;
+		while (step < 12) step *= 2;
+		const off = p === 'dots' ? step / 2 : 0; // dots on the grid crossings
+		const key = `${p}|${step.toFixed(3)}|${(this.vx - off).toFixed(2)}|${(this.vy - off).toFixed(2)}`;
+		if (key === this.patternKey) return;
+		this.patternKey = key;
+		const css = this.patternCss(p, step), st = this.stage.style;
+		st.backgroundImage = css?.image ?? '';
+		st.backgroundSize = css ? `${step}px ${step}px` : '';
+		st.backgroundPosition = css ? `${(this.vx - off).toFixed(2)}px ${(this.vy - off).toFixed(2)}px` : '';
 	}
 
 	private setTool(t: Tool): void {
@@ -1283,6 +1346,7 @@ export class PenCanvasView extends TextFileView {
 
 	private drawSnap(): void {
 		this.renderGL();
+		this.applyPattern();
 		this.layoutFormulas();
 		const sn = this.snap;
 		if (!sn || !this.bctx) return;
@@ -1560,6 +1624,7 @@ export class PenCanvasView extends TextFileView {
 		const moving = this.moveDx !== 0 || this.moveDy !== 0;
 		this.renderGL();
 		this.layoutFormulas();
+		this.applyPattern();
 		if (!moving) this.moveLayers = null;
 		else if (this.moveLayers || this.lastRenderMs >= SLOW_MS) {
 			// Dragging a selection over a heavy scene: render the rest and the selection once, then just shift a bitmap.
