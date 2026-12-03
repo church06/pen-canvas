@@ -84,6 +84,13 @@ export class FormulaEditor {
 
 	get value(): string { return this.input.value.trim(); }
 
+	/** A line of information above the text box (e.g. where the text came from). */
+	setNote(text: string): void {
+		let n = this.el.querySelector('.pc-formula-note');
+		if (!n) { n = createDiv({ cls: 'pc-formula-note' }); this.el.prepend(n); }
+		n.setText(text);
+	}
+
 	destroy(): void { window.clearTimeout(this.timer); this.el.remove(); }
 
 	private insert(text: string): void {

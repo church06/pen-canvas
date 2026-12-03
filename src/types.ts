@@ -110,6 +110,12 @@ export interface PenSettings {
 	lastShape: DrawerKind; // shown on the hub's shape key
 	eraserSize: number; // eraser diameter in screen px (6-100)
 	lang: Lang; // interface language: auto follows Obsidian
+	// Handwriting -> LaTeX (own model, runs on the device)
+	hmerEnabled: boolean; // show the "recognise formula" button for selected handwriting
+	hmerDir: string; // vault path of the model folder; empty = <plugin folder>/hmer
+	hmerKeepInk: boolean; // keep the handwriting after inserting the formula (default: replace it)
+	hmerSamples: boolean; // save handwriting + final LaTeX as a sample after each recognition
+	hmerSampleDir: string; // vault folder for the samples
 }
 
 export const DEFAULT_SETTINGS: PenSettings = {
@@ -133,6 +139,11 @@ export const DEFAULT_SETTINGS: PenSettings = {
 	lastShape: 'rect',
 	eraserSize: 24,
 	lang: 'auto',
+	hmerEnabled: true,
+	hmerDir: '',
+	hmerKeepInk: false,
+	hmerSamples: true,
+	hmerSampleDir: 'Pen Canvas samples',
 };
 
 // Obsidian's default accent palette (light-theme values) plus neutrals.

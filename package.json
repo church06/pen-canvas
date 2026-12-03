@@ -15,6 +15,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "onnxruntime-web": "^1.31.1",
     "perfect-freehand": "^1.2.3"
   },
   "author": "SDesolator"

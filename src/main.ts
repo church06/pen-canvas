@@ -1,17 +1,20 @@
-import { App, Plugin, PluginSettingTab, Setting, SettingDefinition, SettingDefinitionItem, TFolder, normalizePath } from 'obsidian';
+import { App, Notice, Plugin, PluginSettingTab, Setting, SettingDefinition, SettingDefinitionItem, TFolder, normalizePath } from 'obsidian';
 import { DARK_BG, EXT, PenCanvasView, VIEW_TYPE } from './view';
 import { DEFAULT_SETTINGS, PenSettings } from './types';
 import { emptyDoc, serialize } from './geometry';
 import { setLang, tr } from './i18n';
+import { HmerService } from './hmer/service';
 
 const newLabel = () => tr('新建手写画布', 'New pen canvas');
 
 export default class PenCanvasPlugin extends Plugin {
 	settings: PenSettings = { ...DEFAULT_SETTINGS };
+	hmer!: HmerService;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
 		setLang(this.settings.lang);
+		this.hmer = new HmerService(this.app, () => this.settings, this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`);
 		this.registerView(VIEW_TYPE, (leaf) => new PenCanvasView(leaf, this));
 		this.registerExtensions([EXT], VIEW_TYPE);
 		this.addRibbonIcon('pen-tool', newLabel(), () => { void this.createCanvas(); });
@@ -25,6 +28,21 @@ export default class PenCanvasPlugin extends Plugin {
 				if (!checking) v.showDiagnostics();
 				return true;
 			},
+		});
+		this.addCommand({
+			id: 'recognize-formula',
+			name: tr('把选中的手写识别为公式', 'Recognize selected handwriting as a formula'),
+			checkCallback: (checking) => {
+				const v = this.app.workspace.getActiveViewOfType(PenCanvasView);
+				if (!v) return false;
+				if (!checking) void v.recognizeSelection();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: 'recognition-stats',
+			name: tr('手写公式识别：样本统计', 'Handwriting formulas: sample statistics'),
+			callback: () => { void this.hmer.stats().then((m) => new Notice(m, 10000)); },
 		});
 		this.registerEvent(this.app.workspace.on('file-menu', (menu, file, source) => {
 			try {
@@ -91,6 +109,18 @@ function rows(): Row[] {
 	];
 }
 
+type HmerToggle = 'hmerEnabled' | 'hmerKeepInk' | 'hmerSamples';
+type HmerText = 'hmerDir' | 'hmerSampleDir';
+function hmerRows(): ({ key: HmerToggle; name: string; desc: string } | { key: HmerText; name: string; desc: string; placeholder: string })[] {
+	return [
+		{ key: 'hmerEnabled', name: tr('手写公式识别', 'Handwriting formula recognition'), desc: tr('用选择工具框选手写的公式后，旁边会出现“识别公式”按钮。识别在本机运行（自己训练的模型），不联网。', 'After selecting handwritten maths with the select tool, a "Recognize" button appears next to it. Runs on this device (our own model), no network.') },
+		{ key: 'hmerDir', name: tr('模型文件夹', 'Model folder'), desc: tr('库内路径，里面要有 enc.onnx、dec.onnx、vocab.json、ort-wasm-simd-threaded.wasm。留空 = 插件文件夹下的 hmer。', 'Vault path containing enc.onnx, dec.onnx, vocab.json and ort-wasm-simd-threaded.wasm. Empty = the hmer folder inside the plugin folder.'), placeholder: '.obsidian/plugins/pen-canvas/hmer' },
+		{ key: 'hmerKeepInk', name: tr('识别后保留手写笔迹', 'Keep the handwriting after recognition'), desc: tr('默认用公式替换手写（可撤销）。', 'By default the formula replaces the handwriting (undo brings it back).') },
+		{ key: 'hmerSamples', name: tr('保存识别样本', 'Save recognition samples'), desc: tr('每次确认识别结果时，把手写笔迹、模型输出和最终（改正后）的 LaTeX 存成一个 JSON 文件，用来测试和继续训练模型。', 'Each time a recognition is confirmed, save the handwriting, the model output and the final (corrected) LaTeX as a JSON file, for testing and further training.') },
+		{ key: 'hmerSampleDir', name: tr('样本文件夹', 'Sample folder'), desc: tr('库内路径。', 'Vault path.'), placeholder: 'Pen Canvas samples' },
+	];
+}
+
 const langName = () => tr('界面语言', 'Language');
 const langDesc = () => tr('默认跟随 Obsidian 的语言。重新打开画布后生效（命令名要重启 Obsidian）；设置页若没立即切换，重新打开即可。', 'Follows Obsidian\'s language by default. Applies to canvases opened afterwards (command names after restarting Obsidian). If this page does not switch right away, reopen it.');
 const langOptions = (): Record<string, string> => ({ auto: tr('跟随 Obsidian', 'Follow Obsidian'), zh: '中文', en: 'English' });
@@ -109,6 +139,7 @@ class PenCanvasSettingTab extends PluginSettingTab {
 		if (key === 'leftHand') { void this.plugin.setLeftHand(value === true); return false; }
 		(s as unknown as Record<string, unknown>)[key] = value;
 		if (key === 'lang') setLang(s.lang);
+		if (key === 'hmerDir') this.plugin.hmer.reset();
 		void this.plugin.saveSettings();
 		return key === 'lang';
 	}
@@ -133,6 +164,10 @@ class PenCanvasSettingTab extends PluginSettingTab {
 			{ name: noteName(), desc: noteDesc(), searchable: false },
 			...stroke,
 			{ name: bgName(), desc: bgDesc(), render: (setting) => this.background(setting) },
+			...hmerRows().map((r): SettingDefinition => ({
+				name: r.name, desc: r.desc,
+				control: 'placeholder' in r ? { type: 'text', key: r.key, placeholder: r.placeholder } : { type: 'toggle', key: r.key },
+			})),
 		];
 	}
 
@@ -161,5 +196,10 @@ class PenCanvasSettingTab extends PluginSettingTab {
 			else row.addToggle((c) => c.setValue(s[r.key] as boolean).onChange((v) => { this.apply(r.key, v); }));
 		}
 		this.background(new Setting(containerEl).setName(bgName()).setDesc(bgDesc()));
+		for (const r of hmerRows()) {
+			const row = new Setting(containerEl).setName(r.name).setDesc(r.desc);
+			if ('placeholder' in r) row.addText((c) => c.setPlaceholder(r.placeholder).setValue(s[r.key] as string).onChange((v) => { this.apply(r.key, v); }));
+			else row.addToggle((c) => c.setValue(s[r.key] as boolean).onChange((v) => { this.apply(r.key, v); }));
+		}
 	}
 }
