@@ -7,6 +7,8 @@ import { tr } from './i18n';
 import { ColorPicker, PickerOptions, dragArea } from './picker';
 import { BG_PATTERNS, BgPattern, CanvasDoc, DrawerKind, fillStyles, FillStyle, FormulaItem, Item, Pt, ShapeItem, StrokeItem } from './types';
 import { FormulaEditor, PerFont, mathLoaded, mathReady, renderTex } from './formula';
+import type { HwContext } from './hmer/service';
+import { texTokens } from './hmer/recognize';
 import {
 	BBox, closedOutline, drawFill, fillTouchesCircle, drawItem, drawLine, drawShape, emptyDoc, hitItem, isFillOnly, pointInPoly, polygonArea, intersects, itemBBox, itemGeomBBox, itemTouchesBox, parseDoc, round, serialize,
 	scaleFormula, strokeOutlinePath, translateItem, uid,
@@ -33,6 +35,9 @@ const FAN_COLUMNS: string[][] = [
 		.map((c) => [mixHex(c, '#000000', 0.35), c, mixHex(c, '#ffffff', 0.4), mixHex(c, '#ffffff', 0.7)]),
 	['custom'],
 ];
+
+/** Same LaTeX up to spacing (as the model tokenizes it). */
+function texSame(a: string, b: string): boolean { return texTokens(a).join(' ') === texTokens(b).join(' '); }
 
 /** A text field has the focus (formula editor, number inputs): its keys are not canvas shortcuts. */
 function typing(): boolean {
@@ -149,6 +154,12 @@ export class PenCanvasView extends TextFileView {
 	private moveLayers: { rest: HTMLCanvasElement; sel: HTMLCanvasElement; scale: number; vx: number; vy: number } | null = null;
 	private pinch: { s0: number; vx0: number; vy0: number; cx0: number; cy0: number; d0: number } | null = null;
 
+	/** "Recognize formula" button shown next to selected handwriting. */
+	private hmerBtn: HTMLElement | null = null;
+	private hmerBusy = false;
+	/** Items drawn faintly (the handwriting while its recognized formula is being checked). */
+	private faint = new Set<string>();
+
 	private diag = { desyncRequested: false, desyncGranted: false as boolean | undefined, types: new Set<string>(), last: '', glFill: false, math: false };
 
 	constructor(leaf: WorkspaceLeaf, plugin: PenCanvasPlugin) {
@@ -230,6 +241,7 @@ export class PenCanvasView extends TextFileView {
 		this.live = this.stage.createEl('canvas', { cls: 'pc-live' });
 		void mathReady().then((ok) => { this.diag.math = ok; if (ok) this.scheduleRender(); });
 		this.buildToolbar(root);
+		this.buildHmerButton(root);
 		this.msgEl = this.stage.createDiv({ cls: 'pc-msg is-hidden', text: tr('文件内容无法解析为手写画布，已暂停编辑以保护原文件。', 'This file could not be read as a pen canvas. Editing is paused to protect it.') });
 		this.bctx = this.base.getContext('2d') as CanvasRenderingContext2D;
 		const want = this.plugin.settings.desynchronized;
@@ -1368,7 +1380,8 @@ export class PenCanvasView extends TextFileView {
 				const b = itemBBox(it);
 				if (isSel && pass === drawLine) sel = sel ? { x0: Math.min(sel.x0, b.x0), y0: Math.min(sel.y0, b.y0), x1: Math.max(sel.x1, b.x1), y1: Math.max(sel.y1, b.y1) } : { ...b };
 				if (isSel && offsetSel) { c.save(); c.translate(this.moveDx, this.moveDy); pass(c, it); c.restore(); continue; }
-				if (intersects(b, vb)) pass(c, it);
+				if (!intersects(b, vb)) continue;
+				if (this.faint.has(it.id)) { c.save(); c.globalAlpha *= 0.25; pass(c, it); c.restore(); } else pass(c, it);
 			}
 		}
 		return sel;
@@ -1445,6 +1458,7 @@ export class PenCanvasView extends TextFileView {
 		}
 		for (const [id, e] of this.fEls) if (!seen.has(id)) { this.fRO?.unobserve(e.el); e.el.remove(); this.fEls.delete(id); }
 		this.layoutEdit();
+		this.layoutHmerButton();
 	}
 
 	private measureFormulas(entries: ResizeObserverEntry[]): void {
@@ -1493,20 +1507,23 @@ export class PenCanvasView extends TextFileView {
 	private fEdit: {
 		target: FormulaItem | null; x: number; y: number; box: BBox | null; fs: number; per: PerFont | null; tex: string;
 		ed: FormulaEditor; prev: HTMLElement; frame: HTMLElement | null; ro: ResizeObserver;
+		hw: HwContext | null; // started from recognized handwriting
 	} | null = null;
 
 	/**
 	 * Edit a formula in place: an existing one, or a new one with its top-left corner at (x, y). With a box (dragged
 	 * with the formula tool, like a text box) the new formula is scaled to fit inside it.
 	 */
-	private editFormula(target: FormulaItem | null, x = 0, y = 0, box: BBox | null = null): void {
+	private editFormula(target: FormulaItem | null, x = 0, y = 0, box: BBox | null = null, hw: HwContext | null = null): void {
 		if (this.broken !== null || !this.fLayer) return;
 		if (this.fEdit) this.finishEdit(true);
 		const layer = this.fLayer;
 		const prev = layer.createDiv({ cls: 'pc-math pc-formula pc-formula-live' });
 		const frame = box ? layer.createDiv({ cls: 'pc-formula-frame' }) : null;
 		const fs = target ? target.fontSize : box ? (box.y1 - box.y0) / 1.25 : round(24 / this.scale, 2);
-		const ed = new FormulaEditor(this.contentEl, target?.tex ?? '', (tex) => this.previewFormula(tex), () => this.finishEdit(true), () => this.finishEdit(false));
+		const tex0 = target?.tex ?? hw?.rec.tex ?? '';
+		const ed = new FormulaEditor(this.contentEl, tex0, (tex) => this.previewFormula(tex), () => this.finishEdit(true), () => this.finishEdit(false));
+		if (hw) ed.setNote(tr(`识别用时 ${(hw.rec.ms / 1000).toFixed(1)} 秒。不对就直接改，完成时会存为样本。`, `Recognized in ${(hw.rec.ms / 1000).toFixed(1)} s. Fix it here if wrong; it is saved as a sample when you finish.`));
 		this.shield(ed.el);
 		const ro = new ResizeObserver((es) => {
 			const f = this.fEdit, r = es[es.length - 1]?.contentRect;
@@ -1519,9 +1536,10 @@ export class PenCanvasView extends TextFileView {
 			if (Math.abs(fit - f.fs) / f.fs > 0.01) { f.fs = fit; this.layoutFormulas(); }
 		});
 		ro.observe(prev);
-		this.fEdit = { target, x: target?.x ?? x, y: target?.y ?? y, box, fs, per: null, tex: '', ed, prev, frame, ro };
+		this.fEdit = { target, x: target?.x ?? x, y: target?.y ?? y, box, fs, per: null, tex: '', ed, prev, frame, ro, hw };
 		this.selected.clear();
-		this.previewFormula(target?.tex ?? '');
+		this.faint = new Set(hw ? hw.strokes.map((s) => s.id) : []);
+		this.previewFormula(tex0);
 		this.scheduleRender();
 	}
 
@@ -1539,7 +1557,7 @@ export class PenCanvasView extends TextFileView {
 	private layoutEdit(): void {
 		const f = this.fEdit;
 		if (!f) return;
-		const color = f.target?.color ?? this.ink;
+		const color = f.target?.color ?? f.hw?.color ?? this.ink;
 		f.prev.style.color = color;
 		f.prev.style.fontSize = `${f.fs}px`;
 		f.prev.style.transform = `translate(${(this.vx + f.x * this.scale).toFixed(2)}px, ${(this.vy + f.y * this.scale).toFixed(2)}px) scale(${this.scale})`;
@@ -1570,6 +1588,7 @@ export class PenCanvasView extends TextFileView {
 		f.prev.remove();
 		f.frame?.remove();
 		const tex = f.tex = f.ed.value; // the latest text, even if the preview had not caught up
+		this.faint.clear();
 		this.scheduleRender();
 		if (!keep || this.broken !== null) return;
 		const size = (fs: number) => (f.per ? { w: round(f.per.w * fs, 2), h: round(f.per.h * fs, 2) } : {});
@@ -1583,15 +1602,95 @@ export class PenCanvasView extends TextFileView {
 		if (!tex) return;
 		const fs = round(f.fs, 2);
 		const it: FormulaItem = {
-			type: 'formula', id: uid(), color: this.ink, size: 0, fill: null, tex, x: round(f.x, 2), y: round(f.y, 2), fontSize: fs,
+			type: 'formula', id: uid(), color: f.hw?.color ?? this.ink, size: 0, fill: null, tex, x: round(f.x, 2), y: round(f.y, 2), fontSize: fs,
 			w: round(f.per ? f.per.w * fs : Math.max(1, tex.length) * 0.5 * fs, 2), h: round(f.per ? f.per.h * fs : 1.2 * fs, 2),
 		};
-		this.commit(it);
+		if (f.hw) {
+			// Formula from handwriting: one undo step adds it and (by default) removes the ink it came from.
+			const ids = new Set(f.hw.strokes.map((s) => s.id));
+			this.snapshot();
+			if (!this.plugin.settings.hmerKeepInk) this.doc.items = this.doc.items.filter((x) => !ids.has(x.id));
+			this.doc.items.push(it);
+			this.snap = null;
+			this.requestSave();
+			const hw = f.hw;
+			void this.plugin.hmer.saveSample(hw, tex, this.file?.path ?? null).then((ok) => {
+				if (ok) new Notice(texSame(tex, hw.rec.tex) ? tr('已存为样本（识别正确）', 'Saved as a sample (recognized correctly)') : tr('已存为样本（含你的改正）', 'Saved as a sample (with your correction)'), 2500);
+			});
+		} else this.commit(it);
 		// Select it, so it can be moved or resized right away; tapping the select key again returns to the formula tool.
 		this.setTool('select');
 		this.selected.clear();
 		this.selected.add(it.id);
 		this.scheduleRender();
+	}
+
+	// ---------- handwriting -> formula ----------
+
+	private buildHmerButton(root: HTMLElement): void {
+		const b = root.createDiv({ cls: 'pc-hmer-btn is-hidden', attr: { 'aria-label': tr('把选中的手写识别为公式', 'Recognize the selected handwriting as a formula') } });
+		setIcon(b.createSpan({ cls: 'pc-hmer-ic' }), 'sigma');
+		b.createSpan({ cls: 'pc-hmer-label', text: tr('识别公式', 'Recognize') });
+		this.shield(b);
+		b.addEventListener('pointerdown', (e) => e.stopPropagation());
+		this.onTap(b, () => { void this.recognizeSelection(); });
+		this.hmerBtn = b;
+	}
+
+	private selectedStrokes(): StrokeItem[] {
+		return this.doc.items.filter((it): it is StrokeItem => it.type === 'stroke' && this.selected.has(it.id) && it.points.length > 0);
+	}
+
+	/** Show the button above the selection while handwriting is selected with the select tool. */
+	private layoutHmerButton(): void {
+		const b = this.hmerBtn;
+		if (!b) return;
+		const moving = this.moveDx !== 0 || this.moveDy !== 0;
+		const sb = this.plugin.settings.hmerEnabled && this.tool === 'select' && !this.fEdit && !moving && this.broken === null && this.selectedStrokes().length ? this.selectionBBox() : null;
+		b.toggleClass('is-hidden', !sb);
+		b.toggleClass('is-busy', this.hmerBusy);
+		if (!sb) return;
+		const root = this.contentEl.getBoundingClientRect(), st = this.stage.getBoundingClientRect();
+		const ox = st.left - root.left, oy = st.top - root.top;
+		const x1 = ox + this.vx + sb.x1 * this.scale, y0 = oy + this.vy + sb.y0 * this.scale, y1 = oy + this.vy + sb.y1 * this.scale;
+		let top = y0 - b.offsetHeight - 8;
+		if (top < 4) top = Math.min(y1 + 8, root.height - b.offsetHeight - 4);
+		b.style.left = `${Math.max(4, Math.min(x1 - b.offsetWidth, root.width - b.offsetWidth - 4))}px`;
+		b.style.top = `${Math.max(4, top)}px`;
+	}
+
+	/** Recognize the selected handwriting and open the result in the formula editor, over the ink. */
+	async recognizeSelection(): Promise<void> {
+		if (this.broken !== null || this.hmerBusy) return;
+		const strokes = this.selectedStrokes();
+		if (!strokes.length) { new Notice(tr('先用选择工具框选手写的公式', 'Select some handwriting with the select tool first')); return; }
+		this.hmerBusy = true;
+		this.layoutHmerButton();
+		const first = !this.plugin.hmer.loaded;
+		const wait = first ? new Notice(tr('正在加载识别模型（第一次较慢）…', 'Loading the recognition model (slow the first time)…'), 0) : null;
+		try {
+			const rec = await this.plugin.hmer.recognizer();
+			wait?.hide();
+			const r = await rec.run(strokes.map((s) => s.points));
+			if (!r.tokens.length) { new Notice(tr('没有识别出内容', 'Nothing was recognized')); return; }
+			let box: BBox | null = null;
+			for (const s of strokes) {
+				const q = itemGeomBBox(s);
+				box = box ? { x0: Math.min(box.x0, q.x0), y0: Math.min(box.y0, q.y0), x1: Math.max(box.x1, q.x1), y1: Math.max(box.y1, q.y1) } : { ...q };
+			}
+			if (!box) return;
+			// Still the same ink selected (nothing was erased while it ran)?
+			const alive = new Set(this.doc.items.map((it) => it.id));
+			if (strokes.some((s) => !alive.has(s.id))) return;
+			this.editFormula(null, box.x0, box.y0, box, { strokes, rec: r, color: strokes[0].color });
+		} catch (e) {
+			wait?.hide();
+			console.error('[pen-canvas] recognition failed', e);
+			new Notice(tr('公式识别失败：', 'Formula recognition failed: ') + (e instanceof Error ? e.message : String(e)), 10000);
+		} finally {
+			this.hmerBusy = false;
+			this.layoutHmerButton();
+		}
 	}
 
 	private removeItem(old: Item): void {

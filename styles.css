@@ -145,3 +145,13 @@
 .pc-formula-snippets .pc-formula-snippet { min-width: 36px; height: 32px; padding: 0 7px; font-size: 15px; }
 .pc-formula-acts { display: flex; align-items: center; gap: 8px; }
 .pc-formula-hint { flex: 1; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+
+/* Handwriting -> formula */
+.pc-hmer-btn { position: absolute; z-index: 24; display: flex; align-items: center; gap: 4px; padding: 6px 12px; border-radius: 999px; background: var(--interactive-accent); color: var(--text-on-accent); font-size: var(--font-ui-small); box-shadow: var(--shadow-s); cursor: pointer; user-select: none; touch-action: none; }
+.pc-hmer-btn.is-hidden { display: none; }
+.pc-hmer-btn .pc-hmer-ic { display: flex; }
+.pc-hmer-btn .pc-hmer-ic svg { width: 16px; height: 16px; }
+.pc-hmer-btn.is-busy { opacity: 0.6; pointer-events: none; }
+.pc-hmer-btn.is-busy .pc-hmer-ic { animation: pc-hmer-spin 1s linear infinite; }
+@keyframes pc-hmer-spin { to { transform: rotate(360deg); } }
+.pc-formula-note { margin-bottom: 6px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
