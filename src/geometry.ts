@@ -1,6 +1,6 @@
 import { tr } from './i18n';
 import { getStroke } from 'perfect-freehand';
-import { CanvasDoc, FillStyle, FormulaItem, Item, PolygonItem, Pt, ShapeItem, StrokeItem } from './types';
+import { BG_PATTERNS, BgPattern, CanvasDoc, FillStyle, FormulaItem, Item, PolygonItem, Pt, ShapeItem, StrokeItem } from './types';
 
 export interface BBox { x0: number; y0: number; x1: number; y1: number; }
 
@@ -455,13 +455,13 @@ export function uid(): string {
 
 /** One item per line: valid JSON, readable diffs, easy for an AI to edit. */
 export function serialize(d: CanvasDoc): string {
-	const head = JSON.stringify({ type: d.type, version: d.version, background: d.background });
+	const head = JSON.stringify({ type: d.type, version: d.version, background: d.background, ...(d.pattern ? { pattern: d.pattern } : {}) });
 	const items = d.items.map((i) => JSON.stringify(i));
 	return head.slice(0, -1) + ',"items":[' + (items.length ? '\n' + items.join(',\n') + '\n' : '') + ']}\n';
 }
 
-export function emptyDoc(bg: string): CanvasDoc {
-	return { type: 'pen-canvas', version: 1, background: bg, items: [] };
+export function emptyDoc(bg: string, pattern: BgPattern | null = null): CanvasDoc {
+	return { type: 'pen-canvas', version: 1, background: bg, ...(pattern ? { pattern } : {}), items: [] };
 }
 
 /** Returns null for an empty file, throws on invalid content. */
@@ -493,7 +493,8 @@ export function parseDoc(text: string): CanvasDoc | null {
 			i.points = i.points.map((p) => [p[0], p[1], typeof p[2] === 'number' ? p[2] : 0.5] as Pt);
 		}
 	}
-	return { type: 'pen-canvas', version: 1, background: typeof raw.background === 'string' ? raw.background : '#ffffff', items };
+	const pattern = BG_PATTERNS.includes(raw.pattern as BgPattern) ? { pattern: raw.pattern } : {};
+	return { type: 'pen-canvas', version: 1, background: typeof raw.background === 'string' ? raw.background : '#ffffff', ...pattern, items };
 }
 
 function segsCross(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number): boolean {

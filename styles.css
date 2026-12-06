@@ -24,7 +24,8 @@
 .pc-fill-density.is-disabled { color: var(--text-faint); }
 .pc-popover { position: absolute; z-index: 20; padding: 12px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 22px; box-shadow: var(--shadow-l); }
 .pc-popover.is-hidden { display: none; }
-.pc-bg-grid { display: grid; grid-template-columns: repeat(5, 32px); gap: 10px; }
+.pc-bg-grid { display: grid; grid-template-columns: repeat(7, 32px); gap: 10px; }
+.pc-bg-grid + .pc-more-title { margin-top: 12px; }
 .pc-more-title { font-size: var(--font-ui-smaller); color: var(--text-muted); margin: 0 0 8px 2px; }
 .pc-more-acts { display: flex; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--background-modifier-border); }
 .pc-more-act { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 10px; border-radius: 18px; white-space: nowrap; }
@@ -135,11 +136,21 @@
 .pc-formula { position: absolute; left: 0; top: 0; transform-origin: 0 0; user-select: none; -webkit-user-select: none; }
 .pc-formula.is-hidden { display: none; }
 /* MathJax centres display math in a full-width block with margins: shrink it to the formula itself. */
-.pc-formulas .pc-math mjx-container[display], .pc-formula-preview .pc-math mjx-container[display] { display: inline-block; margin: 0; text-align: left; overflow: visible; min-width: 0; }
+.pc-formulas .pc-math mjx-container[display] { display: inline-block; margin: 0; text-align: left; overflow: visible; min-width: 0; }
 .pc-math-raw { font-family: var(--font-monospace); font-size: 0.6em; opacity: 0.7; }
-.pc-formula-modal .pc-formula-input { width: 100%; min-height: 5em; font-family: var(--font-monospace); font-size: var(--font-ui-medium); resize: vertical; }
-.pc-formula-snippets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-.pc-formula-snippets .pc-formula-snippet { min-width: 40px; height: 34px; padding: 0 8px; font-size: 15px; }
-.pc-formula-preview { min-height: 64px; max-height: 40vh; overflow: auto; padding: 12px; border: 1px solid var(--background-modifier-border); border-radius: 8px; display: flex; align-items: center; justify-content: safe center; }
-.pc-formula-empty { color: var(--text-faint); font-size: var(--font-ui-small); }
-.pc-formula-hint { margin-top: 8px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.pc-formula-frame { position: absolute; border: 1px dashed #4c8bf5; border-radius: 2px; pointer-events: none; box-sizing: border-box; }
+.pc-formula-panel { position: absolute; z-index: 25; width: min(300px, calc(100% - 8px)); }
+.pc-formula-panel .pc-formula-input { display: block; width: 100%; box-sizing: border-box; font-family: var(--font-monospace); background: var(--background-primary); }
+.pc-formula-hint { display: table; margin-top: 2px; padding: 0 4px; background: var(--background-primary); color: var(--text-muted); font-size: var(--font-ui-smaller); }
+.pc-line-guide { position: absolute; height: 0; border-top: 1px dashed var(--text-faint); opacity: 0.55; pointer-events: none; }
+.pc-line-busy { position: absolute; right: 10px; bottom: 8px; pointer-events: none; font-size: var(--font-ui-small); color: var(--text-muted); background: var(--background-primary); border-radius: 4px; padding: 2px 6px; }
+.pc-line-busy.is-hidden { display: none; }
+
+/* Handwriting -> formula */
+.pc-hmer-btn { position: absolute; z-index: 24; display: flex; align-items: center; gap: 4px; padding: 6px 12px; border-radius: 999px; background: var(--interactive-accent); color: var(--text-on-accent); font-size: var(--font-ui-small); box-shadow: var(--shadow-s); cursor: pointer; user-select: none; touch-action: none; }
+.pc-hmer-btn.is-hidden { display: none; }
+.pc-hmer-btn .pc-hmer-ic { display: flex; }
+.pc-hmer-btn .pc-hmer-ic svg { width: 16px; height: 16px; }
+.pc-hmer-btn.is-busy { opacity: 0.6; pointer-events: none; }
+.pc-hmer-btn.is-busy .pc-hmer-ic { animation: pc-hmer-spin 1s linear infinite; }
+@keyframes pc-hmer-spin { to { transform: rotate(360deg); } }

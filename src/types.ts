@@ -77,10 +77,15 @@ export const fillStyles = (): [FillStyle, string][] => [
 	['dots', tr('圆点', 'Dots')], ['stipple', tr('电子云（随机点）', 'Stipple (random dots)')],
 ];
 
+/** Background pattern drawn under everything; absent = plain. */
+export type BgPattern = 'grid' | 'dots' | 'lines';
+export const BG_PATTERNS: BgPattern[] = ['grid', 'dots', 'lines'];
+
 export interface CanvasDoc {
 	type: 'pen-canvas';
 	version: 1;
 	background: string;
+	pattern?: BgPattern;
 	items: Item[];
 }
 
@@ -94,6 +99,7 @@ export interface PenSettings {
 	desynchronized: boolean;
 	defaultBackground: string;
 	bgChosen: boolean; // false = follow the theme (dark -> black canvas, light -> white)
+	defaultPattern: BgPattern | null; // background pattern of new canvases (the last one picked)
 	snap: boolean;
 	leftHand: boolean;
 	fillGap: number;
@@ -104,6 +110,12 @@ export interface PenSettings {
 	lastShape: DrawerKind; // shown on the hub's shape key
 	eraserSize: number; // eraser diameter in screen px (6-100)
 	lang: Lang; // interface language: auto follows Obsidian
+	// Handwriting -> LaTeX (own model, runs on the device)
+	hmerEnabled: boolean; // show the "recognise formula" button for selected handwriting
+	hmerDir: string; // vault path of the model folder; empty = <plugin folder>/hmer
+	hmerKeepInk: boolean; // keep the handwriting after inserting the formula (default: replace it)
+	hmerSamples: boolean; // save handwriting + final LaTeX as a sample after each recognition
+	hmerSampleDir: string; // vault folder for the samples
 }
 
 export const DEFAULT_SETTINGS: PenSettings = {
@@ -116,6 +128,7 @@ export const DEFAULT_SETTINGS: PenSettings = {
 	desynchronized: true,
 	defaultBackground: '#ffffff',
 	bgChosen: false,
+	defaultPattern: null,
 	snap: true,
 	leftHand: false,
 	fillGap: 5,
@@ -126,6 +139,11 @@ export const DEFAULT_SETTINGS: PenSettings = {
 	lastShape: 'rect',
 	eraserSize: 24,
 	lang: 'auto',
+	hmerEnabled: true,
+	hmerDir: '',
+	hmerKeepInk: false,
+	hmerSamples: true,
+	hmerSampleDir: 'Pen Canvas samples',
 };
 
 // Obsidian's default accent palette (light-theme values) plus neutrals.
