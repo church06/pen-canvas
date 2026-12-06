@@ -1,0 +1,47 @@
+# Publishes a GitHub Release whenever main has a manifest.json version that has no release yet.
+# Tag = version without "v" (what Obsidian expects); assets = main.js, manifest.json, styles.css.
+# Release text: release-notes.md when it mentions this version, otherwise GitHub's generated notes.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: v
+        run: |
+          V=$(node -p "require('./manifest.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "$V" >/dev/null 2>&1; then echo "exists=true" >> "$GITHUB_OUTPUT"; else echo "exists=false" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-node@v4
+        if: steps.v.outputs.exists == 'false'
+        with:
+          node-version: 20
+
+      - name: Build
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          npm ci
+          npm run build
+
+      - name: Publish release
+        if: steps.v.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          if [ -f release-notes.md ] && grep -qF "$V" release-notes.md; then NOTES=(--notes-file release-notes.md); else NOTES=(--generate-notes); fi
+          gh release create "$V" main.js manifest.json styles.css --target "$GITHUB_SHA" --title "$V" "${NOTES[@]}"
